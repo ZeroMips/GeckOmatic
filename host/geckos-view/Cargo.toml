@@ -1,0 +1,32 @@
+[package]
+name = "geckos-view"
+version = "0.1.0"
+edition = "2021"
+description = "Host service for the GeckOS SoC on the ECP5 Versa: BAR0 access, DDR3 window, frame DMA, web UI (actix-web)"
+license = "BSD-2-Clause"
+
+[dependencies]
+actix-web = { version = "4", default-features = false, features = ["macros"] }
+actix-ws = "0.3"
+anyhow = "1"
+flate2 = "1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+memmap2 = "0.9"
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+utoipa = { version = "5", features = ["actix_extras"] }
+utoipa-swagger-ui = { version = "9", features = ["actix-web", "vendored"], optional = true }
+
+[features]
+# The Swagger UI is bundled into the binary (about 14 MB): `--no-default-features` leaves it out, /api/openapi.json stays.
+default = ["swagger-ui"]
+swagger-ui = ["dep:utoipa-swagger-ui"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

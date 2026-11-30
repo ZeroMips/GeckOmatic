@@ -1,0 +1,18 @@
+[submodule "third_party/ecp5-pcie-core"]
+	path = third_party/ecp5-pcie-core
+	url = https://github.com/eibach/ecp5-pcie-core.git
+[submodule "third_party/GeckOS-V2"]
+	path = third_party/GeckOS-V2
+	url = https://github.com/fachat/GeckOS-V2.git
+	ignore = untracked
+[submodule "third_party/xa65"]
+	path = third_party/xa65
+	url = https://github.com/fachat/xa65.git
+	ignore = untracked
+[submodule "third_party/verilog-6502"]
+	path = third_party/verilog-6502
+	url = https://github.com/Arlet/verilog-6502.git
+	ignore = untracked
+[submodule "third_party/xosera"]
+	path = third_party/xosera
+	url = https://github.com/XarkLabs/Xosera.git

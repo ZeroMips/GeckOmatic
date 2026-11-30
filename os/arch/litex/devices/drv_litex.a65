@@ -1,0 +1,256 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    fsfat block driver for a disk image in the physical memory of the SoC.
+    Derived from sysapps/fs/fsfat/drv_ramd1.a65 by Andre Fachat.
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/*
+ * A FAT image (512 byte sectors, e.g. made with mformat) lives in physical memory, starting at the 4 KB block
+ * LX_DISK_BLOCK; the host loads it there (tools/load6502.py). Sector n is at byte n*512 of the image, i.e. in block
+ * LX_DISK_BLOCK + n/8 at offset (n mod 8)*512.
+ *
+ * To read or write a sector the driver maps that physical block into the task's own CPU page LX_DISK_PAGE with SETBLK,
+ * copies 512 bytes and restores the old mapping. The page must not be used by the fsfat task: with 8 KB of RAM at
+ * $0000 and the shared ROM from $8000 up, page 7 ($7000) is free.
+ *
+ * LX_DISK_FLASH: the image is in the SPI flash instead (read only). The flash is seen through the physical blocks $f0-$ff
+ * (64 KB), the window position is the local register LX_FLASH_WINDOW (64 KB units): sector n is in window n/128, block
+ * $f0 + (n mod 128)/8. Writes are refused.
+ *
+ * Exports (see drv_ramd1.a65): DLOOP, DINIT, RWSEC, DFORMAT, GETDPB.
+ */
+
+#ifndef LX_DISK_PAGE
+#define	LX_DISK_PAGE	7
+#endif
+#ifndef LX_FLASH_WINDOW
+#define	LX_FLASH_WINDOW	$ef80		/* local register of the bridge (gateware/local_regs.py) */
+#endif
+
+	.(
+	.zero
+zei	.word 0		; the RW parameter block
+zeid	.word 0		; the data buffer of fsfat
+zeiw	.word 0		; the window in the CPU address space
+	.data
+oldblk	.byt 0		; mapping of the window page before we changed it
+blk	.byt 0		; physical block to map
+dir	.byt 0		; 0 = read, 1 = write
+	.text
+
+#ifdef LX_FLOPPY
+&DLOOP	jmp fl_dloop	; the floppy: a changed disk, the motor timeout
+#else
+&DLOOP	rts		; no disk change possible
+#endif
+
+INVDPB    .(        ; x is the drive
+          txa
+          jsr setdzei
+          ldy #D_ST
+          lda #DS_INV
+          sta (dzei),y
+          clc
+          rts
+          .)
+
+&DINIT	clc
+          ldx #0
+il        stx zei
+          jsr INVDPB
+          ldx zei
+          inx
+          cpx #ANZDRV
+          bcc il
+#ifdef LX_FLOPPY
+	jsr fl_init
+#endif
+          clc
+	rts
+
+&DFORMAT
+	ldx drive
+	jsr INVDPB
+	clc
+	rts
+
+&GETDPB
+#ifdef LX_FLOPPY
+	cpx #2			; drive 0 = the disk image in memory, drive 1 = the floppy drive
+	bcs illpar
+	cpx #1
+	bne ramdisk
+	jmp fl_getdpb
+ramdisk
+#else
+	cpx #1			; one drive
+	bcs illpar
+#endif
+        jsr boot2dpb
+        ldy #D_ST
+        lda #DS_OK
+        sta (dzei),y
+        ldy #D_BFLAG
+        lda #0          ; 0 -> 12 bit FAT
+        sta (dzei),y
+        clc
+        rts
+illpar	lda #E_ILLPAR
+	sec
+	rts
+
+/*
+ * A/Y = address of the RW parameter block, C=0 read, C=1 write
+ */
+&RWSEC	.(
+	jmp rw0
+rwerr	sec			; (the branches to the error exit are in range from here, the later ones use rwerr2)
+	rts
+rw0	sta zei			; the RW parameter block (A=low, Y=high) first: the flags are saved below
+	sty zei+1
+	php
+	pla
+	and #1			; C: 0 = read, 1 = write
+	sta dir
+	ldy #RW_ADR
+	lda (zei),y
+	sta zeid
+	iny
+	lda (zei),y
+	sta zeid+1
+	ldy #RW_DRV
+	lda (zei),y
+#ifdef LX_FLOPPY
+	cmp #1
+	bne notfl
+	jmp flop
+notfl	cmp #0
+#endif
+	bne rwerr		; drive 0 only (the RAM disk)
+	ldy #RW_SECTOR+2
+	lda (zei),y		; sector numbers are 16 bit here
+	iny
+	ora (zei),y
+	bne rwerr
+
+#ifdef LX_DISK_FLASH
+	lda dir
+	bne rwerr		; read only
+	ldy #RW_SECTOR+1	; window = sector / 128
+	lda (zei),y
+	tax
+	dey
+	lda (zei),y
+	asl			; C = bit 7 of the low byte
+	txa
+	rol			; window (8 bit; sectors up to 32767)
+	sta LX_FLASH_WINDOW	; local registers of the bridge are plain bytes (no CSR latch)
+	ldy #RW_SECTOR
+	lda (zei),y
+	and #%01111111
+	lsr
+	lsr
+	lsr			; block within the window, 0-15
+	ora #$f0
+	sta blk
+#else
+	ldy #RW_SECTOR+1	; block = LX_DISK_BLOCK + sector / 8
+	lda (zei),y
+	cmp #8			; at most 8*256 sectors per 255 blocks
+	bcs rwerr
+	asl
+	asl
+	asl
+	asl
+	asl			; high byte * 32
+	sta blk
+	dey
+	lda (zei),y
+	lsr
+	lsr
+	lsr			; low byte / 8
+	ora blk
+	clc
+	adc #LX_DISK_BLOCK
+	bcs rwerr
+	sta blk
+#endif
+
+	ldy #RW_SECTOR		; offset in the block: (sector mod 8) * 512
+	lda (zei),y
+	and #7
+	asl
+	clc
+	adc #LX_DISK_PAGE<<4
+	sta zeiw+1
+	lda #0
+	sta zeiw
+
+&domap	lda MMU+LX_DISK_PAGE	; remember the mapping of the window page ...
+	sta oldblk
+	ldy #LX_DISK_PAGE	; ... and map the block of the sector there
+	lda blk
+	jsr SETBLK
+	bcs rwerr2
+
+	lda dir
+	bne write
+read	.(
+	ldy #0
+rl1	lda (zeiw),y
+	sta (zeid),y
+	iny
+	bne rl1
+	inc zeiw+1
+	inc zeid+1
+rl2	lda (zeiw),y
+	sta (zeid),y
+	iny
+	bne rl2
+	.)
+	jmp done
+write	.(
+	ldy #0
+rl1	lda (zeid),y
+	sta (zeiw),y
+	iny
+	bne rl1
+	inc zeiw+1
+	inc zeid+1
+rl2	lda (zeid),y
+	sta (zeiw),y
+	iny
+	bne rl2
+	.)
+done	ldy #LX_DISK_PAGE	; restore the mapping
+	lda oldblk
+	jsr SETBLK
+	clc
+	rts
+rwerr2	sec
+	rts
+	.)
+
+#ifdef LX_FLOPPY
+#include "devices/drv_floppy.a65"
+#endif
+        .)

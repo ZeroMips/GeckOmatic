@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeckOS view</title>
+<link rel="stylesheet" href="/static/xterm.css">
+<style>
+  :root { --bg:#14161a; --fg:#e6e8ec; --mut:#8b93a1; --card:#1d2026; --line:#2c313a; --acc:#6aa9ff; --bad:#ff6b6b; --ok:#5fd38a; --term:#0d0f12; --termfg:#d8dde5; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f4f5f7; --fg:#1b1e24; --mut:#5d6675; --card:#fff; --line:#d9dde4; --acc:#1a5fd0; --bad:#c0392b; --ok:#1c8c4e; --term:#fbfbfc; --termfg:#1b1e24; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  main { max-width:1600px; margin:0 auto; padding:16px; }
+  h1 { font-size:18px; margin:0 0 12px; }
+  h2 { font-size:14px; margin:0 0 8px; font-weight:600; }
+  .grid { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:12px; align-items:start; }
+  @media (max-width: 1000px) { .grid { grid-template-columns:minmax(0, 1fr); } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:12px; min-width:0; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  button, select, input { font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:4px 9px; }
+  button:hover { border-color:var(--acc); }
+  button.primary { border-color:var(--acc); }
+  .mut { color:var(--mut); }
+  .chip { border:1px solid var(--line); border-radius:99px; padding:1px 9px; font-size:12px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  canvas { width:100%; aspect-ratio:4/3; background:#000; image-rendering:pixelated; display:block; }
+  #term { height:min(72vh, 620px); background:var(--term); border-radius:6px; padding:6px; box-sizing:border-box; }
+  pre { margin:8px 0 0; white-space:pre-wrap; word-break:break-all; font:12px/1.4 ui-monospace, monospace; }
+  .small { font-size:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>GeckOS view <span class="chip" id="mode">…</span> <span class="chip" id="dmachip">…</span></h1>
+  <div class="grid">
+    <div class="card">
+      <h2>Screen</h2>
+      <div class="row">
+        <button id="live" class="primary">Live</button>
+        <button id="one">One frame</button>
+        <label>source <select id="src"><option value="auto">auto</option><option value="dma">DMA</option><option value="window">BAR0 window</option></select></label>
+        <button id="save">Save PNG</button>
+      </div>
+      <div class="mut small" id="stats" style="margin:6px 0"></div>
+      <canvas id="cv" width="640" height="480"></canvas>
+    </div>
+
+    <div class="card">
+      <h2>Console <span class="chip" id="constate">…</span> <span class="mut small" id="conbytes"></span></h2>
+      <div class="row" style="margin-bottom:8px">
+        <button id="conclear">Clear</button>
+        <button id="consave">Save log</button>
+        <button id="confile">Send file…</button><input id="confileinput" type="file" hidden>
+        <label class="small"><input type="checkbox" id="conecho"> local echo</label>
+        <span class="mut small">keys:</span>
+        <button id="kc" title="Ctrl-C">^C</button><button id="kd" title="Ctrl-D">^D</button><button id="ke" title="Escape">Esc</button>
+        <button id="fminus" title="smaller">A−</button><button id="fplus" title="larger">A+</button>
+      </div>
+      <div id="term"></div>
+      <div class="mut small" id="connote" style="margin-top:6px"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <label>CSR <input id="csrname" size="30" value="ctrl_scratch"></label>
+      <button id="csrread">Read</button>
+      <input id="csrval" size="12" placeholder="value (hex ok)"><button id="csrwrite">Write</button>
+      <span id="csrout" class="mut"></span>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label>DDR3 address <input id="memaddr" size="14" value="0x40000000"></label>
+      <label>length <input id="memlen" size="6" value="64"></label>
+      <button id="memread">Read</button>
+    </div>
+    <pre id="memout" class="mut">DDR3 only (read through the BAR0 window). The 6502's BRAM is not reachable over PCIe.</pre>
+  </div>
+</main>
+<script src="/static/xterm.js"></script>
+<script src="/static/addon-fit.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+window.addEventListener("error", e => { $("stats").textContent = "script error: " + e.message; });
+window.addEventListener("unhandledrejection", e => { $("stats").textContent = "error: " + (e.reason && e.reason.message || e.reason); });
+let ws = null, last = null, stamps = [], lastBlob = null;
+const cv = $("cv"), ctx = cv.getContext("2d");
+
+async function j(url, opt) {
+  const r = await fetch(url, opt); const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || r.statusText); return d;
+}
+async function init() {
+  try {
+    const i = await j("/api/info");
+    $("mode").textContent = i.sim ? "simulation" : "hardware";
+    $("dmachip").textContent = i.dma ? "DMA ready" : "no DMA (BAR0 window)";
+    $("dmachip").className = "chip " + (i.dma ? "ok" : "");
+    $("src").value = i.source;
+    if (!i.console) { $("constate").textContent = "not available"; $("connote").textContent = "This bitstream has no crossover UART."; }
+    else consoleConnect();
+    if (location.hash.includes("live")) live(true);      // http://host:8780/#live opens with the live view running
+  } catch (e) { $("stats").textContent = e.message; }
+}
+
+// ---- screen --------------------------------------------------------------------------------------------------------------------------------------
+async function show(blob) {
+  lastBlob = blob;
+  const bmp = await createImageBitmap(blob); ctx.drawImage(bmp, 0, 0); bmp.close();
+}
+// ---- live stream ----------------------------------------------------------------------------------------------------------------------------------
+// The service sends each frame as a zlib stream of the raw 16-bit words (0x0RGB, 640x480). The browser inflates it natively (DecompressionStream) and expands
+// the pixels with a lookup table: a few ms, where its PNG decoder needed about 40 ms per frame and capped the page at about 25 fps. Only the newest frame is
+// drawn: while one is being decoded newer ones replace each other, so a slow browser skips frames instead of falling behind.
+const W = 640, H = 480;
+const LUT = new Uint32Array(4096);
+for (let c = 0; c < 4096; c++) LUT[c] = (255 << 24) | ((c & 15) * 17 << 16) | (((c >> 4) & 15) * 17 << 8) | (((c >> 8) & 15) * 17);   // 0xAABBGGRR: R low byte
+const img = ctx.createImageData(W, H), out32 = new Uint32Array(img.data.buffer);
+const D = { raf: [], longtasks: [], inflate: [], lut: [], put: [] };
+(function rafLoop() { requestAnimationFrame(t => { D.raf.push(performance.now()); rafLoop(); }); })();          // what the display really gets
+try { new PerformanceObserver(l => { for (const e of l.getEntries()) D.longtasks.push([performance.now(), e.duration]); }).observe({ entryTypes: ["longtask"] }); } catch (e) {}
+async function drawZ(blob) {
+  const t0 = performance.now();
+  const raw = await new Response(blob.stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer();
+  const t1 = performance.now();
+  const words = new Uint16Array(raw);           // little endian, like every machine a browser runs on
+  const n = Math.min(words.length, W * H);
+  for (let i = 0; i < n; i++) out32[i] = LUT[words[i] & 0xfff];
+  const t2 = performance.now();
+  ctx.putImageData(img, 0, 0);
+  const t3 = performance.now();
+  D.inflate.push(t1 - t0); D.lut.push(t2 - t1); D.put.push(t3 - t2);
+}
+const M = { arrive: [], draw: [], decode: [], skipped: 0, superseded: 0, lastSeq: null, drawn: 0 };
+let statTimer = null, pending = null, drawing = false;
+let AB = null;
+function gpuName() {
+  try { const gl = document.createElement("canvas").getContext("webgl"), e = gl.getExtension("WEBGL_debug_renderer_info"); return e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : "webgl (no renderer info)"; } catch (e) { return "no webgl"; }
+}
+const GPU = gpuName();
+function window2(a, now, ms) { let i = 0; while (i < a.length && now - (Array.isArray(a[i]) ? a[i][0] : a[i]) > ms) i++; a.splice(0, i); return a.length; }
+const avgOf = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+function gaps(a) { let g = 0; for (let i = 1; i < a.length; i++) g = Math.max(g, a[i] - a[i - 1]); return g; }
+function snapshot(ms) {
+  const now = performance.now();
+  window2(M.arrive, now, ms); window2(M.draw, now, ms); window2(D.raf, now, ms); window2(D.longtasks, now, ms);
+  return { arrive_fps: M.arrive.length * 1000 / ms, draw_fps: M.draw.length * 1000 / ms, raf_fps: D.raf.length * 1000 / ms, raf_max_gap_ms: +gaps(D.raf).toFixed(1),
+    longtasks: D.longtasks.length, longtask_max_ms: Math.max(0, ...D.longtasks.map(x => x[1])) };
+}
+function reportStats() {
+  // What the browser really manages, reported to the service every 2 s (/api/clientstats), so a slow page can be diagnosed from the host.
+  const decode = M.decode.splice(0);
+  const body = Object.assign(snapshot(2000), { ua: navigator.userAgent, gpu: GPU, cores: navigator.hardwareConcurrency, dpr: window.devicePixelRatio,
+    screen: screen.width + "x" + screen.height, inner: innerWidth + "x" + innerHeight, canvas_css: cv.clientWidth + "x" + cv.clientHeight,
+    decode_ms_avg: +avgOf(decode).toFixed(2), decode_ms_max: +Math.max(0, ...decode).toFixed(2),
+    inflate_ms: +avgOf(D.inflate.splice(0)).toFixed(2), lut_ms: +avgOf(D.lut.splice(0)).toFixed(2), put_ms: +avgOf(D.put.splice(0)).toFixed(2),
+    skipped_by_server: M.skipped, superseded_in_browser: M.superseded, drawn_total: M.drawn, hidden: document.hidden, ab: AB, t: new Date().toISOString() });
+  fetch("/api/clientstats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+}
+// A/B test of the page layout in the browser itself (open the page with #live,ab): each variant runs 6 s, the numbers go to /api/clientstats under "ab".
+async function runAB() {
+  const card2 = document.querySelectorAll(".card")[1];
+  const variants = [
+    ["baseline", () => {}, () => {}],
+    ["smooth_scaling", () => { cv.style.imageRendering = "auto"; }, () => { cv.style.imageRendering = ""; }],
+    ["no_scaling_640px", () => { cv.style.width = "640px"; cv.style.aspectRatio = "auto"; }, () => { cv.style.width = ""; cv.style.aspectRatio = ""; }],
+    ["terminal_hidden", () => { $("term").style.display = "none"; }, () => { $("term").style.display = ""; }],
+    ["console_card_hidden", () => { card2.style.display = "none"; }, () => { card2.style.display = ""; }],
+  ];
+  AB = [];
+  for (const [name, on, off] of variants) {
+    on(); await new Promise(r => setTimeout(r, 1500));                    // settle
+    const sr = snapshot(4500); M.arrive.length = M.draw.length = D.raf.length = D.longtasks.length = 0;
+    await new Promise(r => setTimeout(r, 4500));
+    const r = snapshot(4500); r.name = name; AB.push(r); off();
+  }
+  AB.push({ name: "done" }); reportStats();
+}
+async function pump() {
+  if (drawing) return; drawing = true;
+  while (pending) {
+    const { blob, t } = pending; pending = null;
+    try { await drawZ(blob); } catch (e) { $("stats").textContent = "decode: " + e.message; }
+    const done = performance.now(); M.draw.push(done); M.decode.push(done - t); M.drawn++;
+    if (last) {
+      const s = stamps, fps = s.length > 2 ? (s.length - 1) * 1000 / (s[s.length - 1] - s[0]) : 0;
+      let gap = 0; for (let i = 1; i < s.length; i++) gap = Math.max(gap, s[i] - s[i - 1]);
+      $("stats").textContent = `${fps.toFixed(1)} fps · longest gap ${gap.toFixed(0)} ms · decode ${(done - t).toFixed(1)} ms · ${last.source} · grab ${last.grab_ms.toFixed(0)} ms, fetch ${last.fetch_ms.toFixed(0)} ms, compress ${last.encode_ms.toFixed(0)} ms · ${(last.bytes / 1024).toFixed(1)} KB · frame ${last.seq}`;
+    }
+  }
+  drawing = false;
+}
+function live(on) {
+  if (!on) { if (ws) ws.close(); ws = null; $("live").textContent = "Live"; clearInterval(statTimer); return; }
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/screen");
+  ws.binaryType = "blob"; stamps = []; $("live").textContent = "Stop";
+  M.arrive.length = M.draw.length = M.decode.length = 0; M.skipped = M.superseded = M.drawn = 0; M.lastSeq = null; statTimer = setInterval(reportStats, 2000);
+  if (location.hash.includes("ab") && !AB) setTimeout(runAB, 1000);
+  ws.onmessage = m => {
+    if (typeof m.data === "string") { last = JSON.parse(m.data); if (M.lastSeq !== null && last.seq > M.lastSeq + 1) M.skipped += last.seq - M.lastSeq - 1; M.lastSeq = last.seq; return; }
+    const now = performance.now(); stamps.push(now); M.arrive.push(now); while (stamps.length > 2 && now - stamps[0] > 2000) stamps.shift();
+    if (pending) M.superseded++;                   // the previous frame was never drawn: this one replaces it
+    pending = { blob: m.data, t: now }; pump();
+  };
+  ws.onclose = () => { ws = null; $("live").textContent = "Live"; clearInterval(statTimer); };
+}
+$("live").onclick = () => live(!ws);
+$("one").onclick = async () => {
+  try { const r = await fetch("/api/screen/frame.png"); if (!r.ok) throw new Error((await r.json()).error); await show(await r.blob()); $("stats").textContent = `one frame · ${r.headers.get("X-Source")} · fetch ${r.headers.get("X-Fetch-Ms")} ms`; }
+  catch (e) { $("stats").textContent = e.message; }
+};
+$("src").onchange = async () => { try { await j("/api/screen/source", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: $("src").value }) }); } catch (e) { $("stats").textContent = e.message; init(); } };
+$("save").onclick = () => cv.toBlob(b => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "xosera.png"; a.click(); }, "image/png");
+
+// ---- console -------------------------------------------------------------------------------------------------------------------------------------
+const dark = !window.matchMedia("(prefers-color-scheme: light)").matches;
+const term = new Terminal({
+  convertEol: true, scrollback: 20000, cursorBlink: true, fontSize: 14, fontFamily: "ui-monospace, Menlo, Consolas, monospace", allowProposedApi: true,
+  theme: dark ? { background: "#0d0f12", foreground: "#d8dde5" } : { background: "#fbfbfc", foreground: "#1b1e24", cursor: "#1b1e24", selectionBackground: "#b3d4ff" },
+});
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open($("term"));
+fit.fit();
+window.addEventListener("resize", () => fit.fit());
+let cws = null, retry = 0, rx = 0, tx = 0, closing = false;
+const enc = new TextEncoder();
+
+function consoleConnect() {
+  closing = false;
+  cws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/console");
+  cws.binaryType = "arraybuffer";
+  cws.onopen = () => { retry = 0; $("constate").textContent = "connected"; $("constate").className = "chip ok"; term.focus(); };
+  cws.onmessage = m => {
+    if (typeof m.data === "string") { term.write("\r\n\x1b[31m[" + m.data + "]\x1b[0m\r\n"); return; }   // an error message from the service
+    const b = new Uint8Array(m.data); rx += b.length; term.write(b); $("conbytes").textContent = `${rx} B in · ${tx} B out`;
+  };
+  cws.onclose = () => {
+    cws = null; $("constate").textContent = "disconnected"; $("constate").className = "chip bad";
+    if (!closing) setTimeout(consoleConnect, Math.min(5000, 300 * (++retry)));
+  };
+}
+function sendConsole(text) {
+  if (!cws || cws.readyState !== 1) return false;
+  cws.send(text); tx += enc.encode(text).length; $("conbytes").textContent = `${rx} B in · ${tx} B out`;
+  if ($("conecho").checked) term.write(text.replace(/\r/g, "\r\n"));
+  return true;
+}
+term.onData(d => sendConsole(d));
+$("conclear").onclick = () => { term.clear(); term.focus(); };
+$("kc").onclick = () => { sendConsole("\x03"); term.focus(); };
+$("kd").onclick = () => { sendConsole("\x04"); term.focus(); };
+$("ke").onclick = () => { sendConsole("\x1b"); term.focus(); };
+$("fplus").onclick = () => { term.options.fontSize = Math.min(28, term.options.fontSize + 1); fit.fit(); };
+$("fminus").onclick = () => { term.options.fontSize = Math.max(8, term.options.fontSize - 1); fit.fit(); };
+$("consave").onclick = () => {
+  const b = term.buffer.active, lines = [];
+  for (let i = 0; i < b.length; i++) lines.push(b.getLine(i).translateToString(true));
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/plain" }));
+  a.download = "console-" + new Date().toISOString().replace(/[:.]/g, "-") + ".txt"; a.click();
+};
+// Send a text file: lines are sent with CR (GeckOS wants CR), a line at a time with a short pause so a slow 6502 program can keep up.
+$("confile").onclick = () => $("confileinput").click();
+$("confileinput").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return; e.target.value = "";
+  const lines = (await f.text()).split(/\r\n|\r|\n/);
+  $("connote").textContent = `sending ${f.name}: ${lines.length} lines`;
+  for (let i = 0; i < lines.length; i++) {
+    if (!sendConsole(lines[i] + "\r")) { $("connote").textContent = "console not connected: stopped at line " + (i + 1); return; }
+    await new Promise(r => setTimeout(r, 30));
+  }
+  $("connote").textContent = `sent ${f.name}`;
+};
+
+// ---- CSRs and DDR3 -------------------------------------------------------------------------------------------------------------------------------
+$("csrread").onclick = async () => { try { const d = await j("/api/csr?name=" + encodeURIComponent($("csrname").value)); $("csrout").textContent = `${d.name} = 0x${d.value.toString(16).padStart(8, "0")} (${d.value})`; } catch (e) { $("csrout").textContent = e.message; } };
+$("csrwrite").onclick = async () => { try { await j("/api/csr", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("csrname").value, value: Number($("csrval").value) }) }); $("csrout").textContent = "written"; } catch (e) { $("csrout").textContent = e.message; } };
+$("memread").onclick = async () => {
+  try {
+    const d = await j(`/api/mem?addr=${encodeURIComponent($("memaddr").value)}&len=${encodeURIComponent($("memlen").value)}`);
+    const lines = []; for (let i = 0; i < d.hex.length; i += 32) {
+      const row = d.hex.slice(i, i + 32).match(/../g);
+      lines.push((d.addr + i / 2).toString(16).padStart(8, "0") + "  " + row.join(" ") + "  " + row.map(h => { const c = parseInt(h, 16); return c >= 32 && c < 127 ? String.fromCharCode(c) : "."; }).join(""));
+    }
+    $("memout").className = ""; $("memout").textContent = lines.join("\n");
+  } catch (e) { $("memout").className = "bad"; $("memout").textContent = e.message; }
+};
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,876 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    LiteEth MAC as a network "serial line" for slipd. Structure and device command handling follow
+    devices/ser_acia.a65 and the LiteX UART driver (ser_litex.a65).
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/*
+ * The device "eth0" looks like a serial line carrying SLIP to its user (slipd, GeckOS' IP stack): the stream that is
+ * written to the device is a sequence of SLIP framed IP packets, and the stream read from it delivers SLIP framed IP
+ * packets. The driver converts between that and Ethernet frames of the LiteEth MAC (gateware: CSR page "ethmac"):
+ *
+ *   receive : an Ethernet frame for our MAC address (or a group address) with ethertype IPv4 and our IP address (or
+ *             255.255.255.255) is cut to the IP total length and SLIP encoded into the output stream. ARP requests for
+ *             our IP address are answered, and the sender is remembered (4 entry cache).
+ *   transmit: SLIP decoded IP packets get an Ethernet header. The next hop is the destination (on our subnet) or the gateway;
+ *             its MAC address comes from the ARP cache. On a miss the driver sends an ARP request (at most 3, one per 0.5 s)
+ *             and holds the packet until the answer arrives, then drops it (TCP and ping retry).
+ *
+ * The MAC SRAM is 2 receive and 2 transmit slots of 2 KB, the physical blocks $EE (rx) and $EF (tx). The driver maps them into
+ * the CPU pages LX_ETH_PAGE and LX_ETH_PAGE+1 (the old mapping is restored) while it runs, as the video device of csa65 does. No packet
+ * is copied: IP packets are SLIP decoded directly into a transmit slot (after the 14 byte header) and read from the receive slot.
+ *
+ * Reception is interrupt driven (IRQ source 2: the MAC receive event). While a frame cannot be delivered (the stream is full)
+ * the event is disabled, and the 50 Hz timer tick retries. The transmit side is polled from the timer tick and the interrupt.
+ *
+ * Network settings: LX_ETH_IP, LX_ETH_MASK, LX_ETH_GW, LX_ETH_MAC (comma separated bytes, see below); slipd has its own MY_IP
+ * (sysapps/slipd/main.a65, also overridable with -DMY_IP): they must be the same address.
+ */
+
+#ifndef LX_ETH_IP
+#define	LX_ETH_IP	192,168,0,64
+#endif
+#ifndef LX_ETH_MASK
+#define	LX_ETH_MASK	255,255,255,0
+#endif
+#ifndef LX_ETH_GW
+#define	LX_ETH_GW	192,168,0,1
+#endif
+#ifndef LX_ETH_MAC
+#define	LX_ETH_MAC	$02,$47,$45,$43,$4b,$30		/* locally administered, unicast */
+#endif
+#ifndef LX_ETH_PAGE
+#define	LX_ETH_PAGE	4
+#endif
+
+#define	ETH_RXWIN	(LX_ETH_PAGE*BLKSIZ)		/* receive slots 0, 1: +0, +$800 */
+#define	ETH_TXWIN	((LX_ETH_PAGE+1)*BLKSIZ)	/* transmit slots 0, 1 */
+#define	ETH_RXBLK	$ee
+#define	ETH_TXBLK	$ef
+
+#define	LXS_END		$c0
+#define	LXS_ESC		$db
+#define	LXS_ESC_END	$dc
+#define	LXS_ESC_ESC	$dd
+
+          .(
+	  .word devend3
+	  jmp prg3
+	  .asc "eth0",0
+
+/*
+ * status: Bit 	1 : 1= device not usable
+ *		6 : 1= we are transmitting (a stream is attached for output)
+ *	  	7 : 1= we are receiving (a stream is attached for input)
+ */
+	.zero
+ep	.word 0		; rx: next byte of the IP packet in the receive slot; also scratch pointer into a slot
+epe	.word 0		; rx: end of the IP packet
+tp	.word 0		; tx: where the next byte of the packet goes
+	.data
+status	.byt 0
+instr	.byt 0
+outstr	.byt 0
+sv4	.byt 0		; saved MMU registers of the window pages
+sv5	.byt 0
+rxst	.byt 0		; 1 = an IP packet is being delivered to the stream
+rxesc	.byt 0		; second byte of a SLIP escape still to be written
+rxfin	.byt 0		; the packet is complete, the END byte is still to be written
+rxlen	.word 0
+rxslot	.byt 0
+pend	.byt 0
+txslot	.byt 0		; the transmit slot in which the next packet is assembled
+txlen	.word 0		; length of the IP packet in it
+txesc	.byt 0		; the last byte was SLIP ESC
+txbad	.byt 0		; the packet is too long: drop it
+txdone	.byt 0		; the packet is complete and waits for the MAC / for ARP
+txtry	.byt 0		; ARP requests sent for it
+txwait	.byt 0		; ticks until the next ARP request
+arpidx	.byt 0		; the next ARP cache entry to replace
+aop	.byt 0		; ARP opcode of the frame to build
+tmac	.dsb 6		; the target MAC address
+tip	.dsb 4		; the target IP address
+arp	.dsb 40		; ARP cache: 4 entries of MAC (6) and IP (4)
+	.text
+
+prg3	  cmp #DC_RES
+	  beq ethini
+	  cmp #DC_IRQ
+	  beq ethirq
+	  cmp #DC_TIMER
+	  beq ethtmr
+	  jmp others
+
+ethini	  .(
+	  lda #0
+	  sta status
+	  sta instr
+	  sta outstr
+	  sta rxst
+	  sta rxesc
+	  sta rxfin
+	  sta txslot
+	  sta txlen
+	  sta txlen+1
+	  sta txesc
+	  sta txbad
+	  sta txdone
+	  sta txwait
+	  sta arpidx
+	  ldx #39
+ai1	  sta arp,x
+	  dex
+	  bpl ai1
+	  WRITE8(ETHPHY_CRG_RESET, 0)	; PHY clock domains out of reset
+	  jsr mapin
+	  jsr settp
+	  jsr mapout
+drain	  lda ETHMAC_SRAM_WRITER_EV_PENDING	; drop what the MAC received so far
+	  and #1
+	  beq drained
+	  WRITE8(ETHMAC_SRAM_WRITER_EV_PENDING, 1)
+	  jmp drain
+drained	  WRITE8(ETHMAC_SRAM_WRITER_EV_ENABLE, 1)
+	  lda IRQ_CTRL_MASK		; IRQ source 2 (the MAC) may raise IRQB
+	  ora #%00000100
+	  sta IRQ_CTRL_MASK
+	  sta IRQ_CTRL_MASK+3
+	  clc
+	  rts
+	  .)
+
+ethtmr	  lda txwait
+	  beq ethirq
+	  dec txwait
+ethirq	  jsr mapin
+	  jsr rxproc
+	  jsr txproc
+	  jsr mapout
+	  lda rxst			; no event while a frame is held back: it would raise the IRQ continuously
+	  beq en
+	  WRITE8(ETHMAC_SRAM_WRITER_EV_ENABLE, 0)
+	  jmp irqend
+en	  WRITE8(ETHMAC_SRAM_WRITER_EV_ENABLE, 1)
+irqend	  lda #E_OK			; irq source removed
+	  rts
+
+/*
+ * map the MAC buffers into the CPU pages, and back
+ */
+mapin	  lda MMU+LX_ETH_PAGE
+	  sta sv4
+	  lda MMU+LX_ETH_PAGE+1
+	  sta sv5
+	  lda #ETH_RXBLK
+	  sta MMU+LX_ETH_PAGE
+	  lda #ETH_TXBLK
+	  sta MMU+LX_ETH_PAGE+1
+	  rts
+mapout	  lda sv4
+	  sta MMU+LX_ETH_PAGE
+	  lda sv5
+	  sta MMU+LX_ETH_PAGE+1
+	  rts
+
+/*
+ * tp = start of the IP packet in the transmit slot txslot, txlen = 0
+ */
+settp	  lda #0
+	  sta txlen
+	  sta txlen+1
+	  sta txbad
+	  lda #14
+	  sta tp
+	  lda txslot
+	  asl
+	  asl
+	  asl
+	  clc
+	  adc #>ETH_TXWIN
+	  sta tp+1
+	  rts
+
+/*
+ * ep = start of transmit slot A (0 or 1)
+ */
+txbase	  asl
+	  asl
+	  asl
+	  clc
+	  adc #>ETH_TXWIN
+	  sta ep+1
+	  lda #0
+	  sta ep
+	  rts
+
+/************************************ receive ************************************/
+
+rxproc	  .(
+	  lda rxst
+	  bne send
+next	  lda ETHMAC_SRAM_WRITER_EV_PENDING	; a frame?
+	  and #1
+	  bne havef
+	  rts
+havef	  lda ETHMAC_SRAM_WRITER_SLOT
+	  and #1
+	  sta rxslot
+	  lda ETHMAC_SRAM_WRITER_LENGTH		; byte 0 latches the word
+	  sta rxlen
+	  lda ETHMAC_SRAM_WRITER_LENGTH+1
+	  sta rxlen+1
+	  lda #0
+	  sta ep
+	  lda rxslot
+	  asl
+	  asl
+	  asl
+	  clc
+	  adc #>ETH_RXWIN
+	  sta ep+1
+	  jsr classify			; C = 1: nothing to deliver, C = 0: IP packet ep ... epe
+	  bcs done
+	  lda #1
+	  sta rxst
+	  lda #0
+	  sta rxesc
+	  sta rxfin
+send	  bit status			; does anybody read the packets?
+	  bpl done
+sl	  lda rxesc
+	  beq nores
+	  ldx outstr
+	  jsr PUTC
+	  bcs blocked
+	  lda #0
+	  sta rxesc
+nores	  lda rxfin
+	  bne fin
+	  lda ep
+	  cmp epe
+	  bne more
+	  lda ep+1
+	  cmp epe+1
+	  beq endpkt
+more	  ldy #0
+	  lda (ep),y
+	  cmp #LXS_END
+	  beq esc1
+	  cmp #LXS_ESC
+	  beq esc2
+	  ldx outstr
+	  jsr PUTC
+	  bcs blocked
+	  jsr incep
+	  jmp sl
+esc1	  lda #LXS_ESC_END
+	  .byt $2c
+esc2	  lda #LXS_ESC_ESC
+	  sta pend
+	  lda #LXS_ESC
+	  ldx outstr
+	  jsr PUTC
+	  bcs blocked
+	  jsr incep
+	  lda pend
+	  sta rxesc
+	  jmp sl
+endpkt	  lda #1
+	  sta rxfin
+fin	  lda #LXS_END
+	  ldx outstr
+	  jsr PUTC
+	  bcs blocked
+done	  lda #0
+	  sta rxst
+	  sta rxfin
+	  sta rxesc
+	  WRITE8(ETHMAC_SRAM_WRITER_EV_PENDING, 1)	; the frame is consumed
+	  jmp next
+blocked	  cmp #E_EOF			; the reader has gone: drop the frame
+	  beq done
+end	  rts
+	  .)
+
+incep	  inc ep
+	  bne ie1
+	  inc ep+1
+ie1	  rts
+
+/*
+ * The frame at ep (rxlen bytes). Handles ARP, and returns C = 0 and ep, epe = the IP packet for us.
+ */
+classify  .(
+	  lda rxlen+1			; at least 34 bytes: header + minimal IP header
+	  bne len1
+	  lda rxlen
+	  cmp #34
+	  bcc drop
+len1	  ldy #0			; destination: a group address (broadcast) or ours
+	  lda (ep),y
+	  and #1
+	  bne dstok
+dm	  lda (ep),y
+	  cmp mymac,y
+	  bne drop
+	  iny
+	  cpy #6
+	  bcc dm
+dstok	  ldy #12
+	  lda (ep),y
+	  cmp #8
+	  bne drop
+	  iny
+	  lda (ep),y
+	  beq ip
+	  cmp #6
+	  bne drop
+	  jmp arpin
+drop	  sec
+	  rts
+
+ip	  ldy #30			; the destination IP: ours, or all ones
+	  ldx #0
+	  .(
+i1	  lda (ep),y
+	  cmp myip,x
+	  bne bc
+	  iny
+	  inx
+	  cpx #4
+	  bcc i1
+	  .)
+	  jmp isme
+bc	  ldy #30
+	  .(
+b1	  lda (ep),y
+	  cmp #$ff
+	  bne drop
+	  iny
+	  cpy #34
+	  bcc b1
+	  .)
+isme	  ldy #17			; IP total length (big endian) -> epe = frame + 14 + length
+	  lda (ep),y
+	  clc
+	  adc #14
+	  sta epe
+	  dey
+	  lda (ep),y
+	  adc #0
+	  sta epe+1
+	  lda epe+1			; at most the frame (rxlen)
+	  cmp rxlen+1
+	  bcc lenok
+	  bne clamp
+	  lda epe
+	  cmp rxlen
+	  bcc lenok
+	  beq lenok
+clamp	  lda rxlen
+	  sta epe
+	  lda rxlen+1
+	  sta epe+1
+lenok	  lda epe			; epe += frame base (ep)
+	  clc
+	  adc ep
+	  sta epe
+	  lda epe+1
+	  adc ep+1
+	  sta epe+1
+	  lda ep			; ep = start of the IP packet
+	  clc
+	  adc #14
+	  sta ep
+	  bcc l2
+	  inc ep+1
+l2	  clc
+	  rts
+	  .)
+
+/*
+ * ARP frame at ep: requests and answers for our IP address teach us the sender; requests are answered.
+ * (jumped to from classify: returns C = 1, nothing for the IP stack)
+ */
+arpin	  .(
+	  lda rxlen+1
+	  bne okl
+	  lda rxlen
+	  cmp #42
+	  bcc nope
+okl	  ldy #38			; target IP = ours?
+	  ldx #0
+a1	  lda (ep),y
+	  cmp myip,x
+	  bne nope
+	  iny
+	  inx
+	  cpx #4
+	  bcc a1
+	  ldy #21			; opcode
+	  lda (ep),y
+	  cmp #1
+	  beq op1
+	  cmp #2
+	  bne nope
+	  jsr learn
+	  jmp nope
+op1	  jsr learn
+	  ldy #22			; the sender (MAC at 22..27, IP at 28..31) -> tmac, tip (contiguous)
+c1	  lda (ep),y
+	  sta tmac-22,y
+	  iny
+	  cpy #32
+	  bcc c1
+	  lda #2
+	  sta aop
+	  jsr sendarp
+nope	  sec
+	  rts
+	  .)
+
+/*
+ * remember the sender of the ARP frame at ep: MAC at 22..27, IP at 28..31 (cache entries are MAC, IP)
+ */
+learn	  .(
+	  ldx #0
+l1	  ldy #28
+	  lda (ep),y
+	  cmp arp+6,x
+	  bne nx
+	  iny
+	  lda (ep),y
+	  cmp arp+7,x
+	  bne nx
+	  iny
+	  lda (ep),y
+	  cmp arp+8,x
+	  bne nx
+	  iny
+	  lda (ep),y
+	  cmp arp+9,x
+	  beq found
+nx	  txa
+	  clc
+	  adc #10
+	  tax
+	  cpx #40
+	  bcc l1
+	  ldx arpidx			; not in the cache: replace the next entry
+	  txa
+	  clc
+	  adc #10
+	  cmp #40
+	  bcc ni
+	  lda #0
+ni	  sta arpidx
+found	  ldy #22
+l2	  lda (ep),y
+	  sta arp,x
+	  inx
+	  iny
+	  cpy #32
+	  bcc l2
+	  rts
+	  .)
+
+/*
+ * C = 0: the MAC address of the IP address tip is in the cache, it is copied to tmac
+ */
+arpfind	  .(
+	  ldx #0
+f1	  lda arp+6,x
+	  cmp tip
+	  bne nx
+	  lda arp+7,x
+	  cmp tip+1
+	  bne nx
+	  lda arp+8,x
+	  cmp tip+2
+	  bne nx
+	  lda arp+9,x
+	  cmp tip+3
+	  beq hit
+nx	  txa
+	  clc
+	  adc #10
+	  tax
+	  cpx #40
+	  bcc f1
+	  sec
+	  rts
+hit	  ldy #0
+f2	  lda arp,x
+	  sta tmac,y
+	  inx
+	  iny
+	  cpy #6
+	  bcc f2
+	  clc
+	  rts
+	  .)
+
+/*
+ * send an ARP frame (aop = 1 request, 2 reply) with the target tmac, tip through the transmit slot that is not being assembled.
+ * Needs an idle MAC (both slots are free then), otherwise the frame is dropped (the peer asks again).
+ */
+sendarp	  .(
+	  lda ETHMAC_SRAM_READER_READY
+	  and #1
+	  beq no
+	  lda txslot
+	  eor #1
+	  jsr txbase			; ep = the frame
+	  ldy #59
+t1	  lda arptpl,y
+	  sta (ep),y
+	  dey
+	  bpl t1
+	  lda aop
+	  ldy #21
+	  sta (ep),y
+	  ldx #3			; target IP
+t3	  txa
+	  clc
+	  adc #38
+	  tay
+	  lda tip,x
+	  sta (ep),y
+	  dex
+	  bpl t3
+	  lda aop
+	  cmp #2
+	  bne go
+	  ldx #5			; reply: destination MAC and target hardware address
+t2	  lda tmac,x
+	  sta pend
+	  txa
+	  tay
+	  lda pend
+	  sta (ep),y
+	  txa
+	  clc
+	  adc #32
+	  tay
+	  lda pend
+	  sta (ep),y
+	  dex
+	  bpl t2
+go	  lda txslot
+	  eor #1
+	  ldx #60
+	  ldy #0
+	  jsr macstart
+no	  rts
+	  .)
+
+/*
+ * start the MAC reader: slot A, length Y:X
+ */
+macstart  sta ETHMAC_SRAM_READER_SLOT
+	  sta ETHMAC_SRAM_READER_SLOT+3
+	  stx ETHMAC_SRAM_READER_LENGTH
+	  sty ETHMAC_SRAM_READER_LENGTH+1
+	  lda #0
+	  sta ETHMAC_SRAM_READER_LENGTH+2
+	  sta ETHMAC_SRAM_READER_LENGTH+3
+	  WRITE8(ETHMAC_SRAM_READER_START, 1)
+	  rts
+
+/************************************ transmit ***********************************/
+
+txproc	  .(
+	  lda txdone
+	  beq assemble
+	  jsr txsend
+	  lda txdone
+	  bne out
+assemble  bit status			; is anybody writing packets?
+	  bvc out
+	  ldx instr
+	  jsr GETC
+	  bcs gerr
+	  ldx txesc
+	  bne esc2
+	  cmp #LXS_END
+	  beq pkt
+	  cmp #LXS_ESC
+	  bne store
+	  lda #1
+	  sta txesc
+	  jmp assemble
+esc2	  ldx #0
+	  stx txesc
+	  cmp #LXS_ESC_END
+	  bne e1
+	  lda #LXS_END
+	  jmp store
+e1	  cmp #LXS_ESC_ESC
+	  bne store
+	  lda #LXS_ESC
+store	  jsr txput
+	  jmp assemble
+pkt	  lda txlen
+	  ora txlen+1
+	  beq assemble			; empty packet (END at the start)
+	  lda txbad
+	  bne drop
+	  lda #1
+	  sta txdone
+	  lda #0
+	  sta txtry
+	  sta txwait
+	  jsr txsend
+	  lda txdone
+	  beq assemble
+	  rts
+drop	  jsr settp
+	  jmp assemble
+gerr	  cmp #E_EOF
+	  bne out
+	  jsr txoff			; the writer has closed the stream
+out	  rts
+	  .)
+
+txput	  .(
+	  ldx txlen+1
+	  cpx #6			; at most 1536 bytes
+	  bcs bad
+	  ldy #0
+	  sta (tp),y
+	  inc tp
+	  bne t1
+	  inc tp+1
+t1	  inc txlen
+	  bne t2
+	  inc txlen+1
+t2	  rts
+bad	  lda #1
+	  sta txbad
+	  rts
+	  .)
+
+/*
+ * the assembled packet (txdone): find the MAC address of the next hop and start it, or ask for it
+ */
+txsend	  .(
+	  lda ETHMAC_SRAM_READER_READY	; the MAC is idle?
+	  and #1
+	  beq wait
+	  lda txslot
+	  jsr txbase			; ep = frame base
+	  ldy #30			; destination IP: all ones = broadcast
+b1	  lda (ep),y
+	  cmp #$ff
+	  bne nobc
+	  iny
+	  cpy #34
+	  bcc b1
+	  ldx #5
+	  lda #$ff
+b2	  sta tmac,x
+	  dex
+	  bpl b2
+	  jmp build
+nobc	  lda #0			; on our subnet? tip = destination, else the gateway
+	  sta pend
+	  ldy #30
+	  ldx #0
+ol	  lda (ep),y
+	  sta tip,x
+	  eor myip,x
+	  and mask,x
+	  ora pend
+	  sta pend
+	  iny
+	  inx
+	  cpx #4
+	  bcc ol
+	  lda pend
+	  beq onlink
+	  ldx #3
+g1	  lda gw,x
+	  sta tip,x
+	  dex
+	  bpl g1
+onlink	  jsr arpfind
+	  bcc build
+	  lda txwait			; unknown: ask (at most 3 times, every 0.5 s), then give up
+	  bne wait
+	  lda txtry
+	  cmp #3
+	  bcs giveup
+	  inc txtry
+	  lda #25
+	  sta txwait
+	  lda #1
+	  sta aop
+	  jsr sendarp			; (destroys ep)
+wait	  rts
+giveup	  lda #0
+	  sta txdone
+	  jsr settp
+	  rts
+build	  ldy #5			; Ethernet header: destination, source, ethertype IPv4
+h1	  lda tmac,y
+	  sta (ep),y
+	  dey
+	  bpl h1
+	  ldy #11
+h2	  lda mymac-6,y
+	  sta (ep),y
+	  dey
+	  cpy #5
+	  bne h2
+	  ldy #12
+	  lda #8
+	  sta (ep),y
+	  iny
+	  lda #0
+	  sta (ep),y
+	  lda txlen			; frame length = IP length + 14, padded to 60 bytes
+	  clc
+	  adc #14
+	  tax
+	  lda txlen+1
+	  adc #0
+	  tay
+	  bne nopad
+	  cpx #60
+	  bcs nopad
+	  stx pend
+	  ldy pend
+	  lda #0
+p1	  sta (ep),y
+	  iny
+	  cpy #60
+	  bcc p1
+	  ldx #60
+	  ldy #0
+nopad	  lda txslot
+	  jsr macstart
+	  lda txslot
+	  eor #1
+	  sta txslot
+	  lda #0
+	  sta txdone
+	  jsr settp
+	  rts
+	  .)
+
+/************************************ commands ***********************************/
+
+others    cmp #DC_GS
+          bne o1
+          lda status
+          and #DC_SW_TX
+          bne devonx
+          tya
+          sta instr
+          jmp ok
+devonx    jmp devon
+o1        cmp #DC_PS
+          bne o2
+          lda status
+          and #DC_SW_RX
+          bne devonx
+          tya
+          sta outstr
+okx       jmp ok
+o2        cmp #DC_RX_ON
+          bne o3
+          lda #DC_SW_RX
+          bne o2a
+o3        cmp #DC_TX_ON
+          bne o4
+          lda #DC_SW_TX
+o2a       ora status
+          sta status
+          bne okx
+o4        cmp #DC_RX_OFF
+          bne o5
+rxoff     lda status
+          and #DC_SW_RX
+          beq devoffx
+          ldx outstr
+          lda #SC_EOF
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_RX
+          sta status
+          jmp okx
+devoffx   jmp devoff
+o5        cmp #DC_TX_OFF
+          bne o6
+txoff     lda status
+          and #DC_SW_TX
+          beq devoffx
+          ldx instr
+          lda #SC_NUL
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_TX
+          sta status
+          jmp ok
+o6        cmp #DC_HS			; no handshake, no speed setting: accepted and ignored
+          beq ok
+          cmp #DC_SPD
+          beq ok
+          cmp #DC_ST
+          beq ok
+          cmp #DC_BRKKEY
+          beq ok
+          cmp #DC_EXIT
+          bne onotimp
+          jsr rxoff
+          jsr txoff
+          lda status
+          ora #2
+          sta status
+          bne ok
+ok        lda #E_OK
+          .byt $2c
+devon     lda #E_DON
+          .byt $2c
+devoff    lda #E_DOFF
+          .byt $2c
+onotimp   lda #E_NOTIMP
+          cmp #1
+          rts
+
+/************************************ settings ***********************************/
+
+myip	  .byt LX_ETH_IP
+mask	  .byt LX_ETH_MASK
+gw	  .byt LX_ETH_GW
+mymac	  .byt LX_ETH_MAC
+
+/* ARP frame template (60 bytes): request from us; sendarp patches opcode, target MAC and IP */
+arptpl	  .byt $ff,$ff,$ff,$ff,$ff,$ff
+	  .byt LX_ETH_MAC
+	  .byt $08,$06, 0,1, $08,$00, 6,4, 0,1
+	  .byt LX_ETH_MAC
+	  .byt LX_ETH_IP
+	  .byt 0,0,0,0,0,0, 0,0,0,0
+	  .dsb 18,0
+
+devend3   .)

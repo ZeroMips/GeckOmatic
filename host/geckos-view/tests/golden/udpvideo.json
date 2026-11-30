@@ -1,0 +1,454 @@
+{
+ "width": 8,
+ "height": 4,
+ "steps": [
+  {
+   "note": "announce full",
+   "packet": "4756800000000000000800043c00050100000000",
+   "words": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "stats": {
+    "packets": 0,
+    "bad": 0,
+    "late": 0,
+    "lines": 0,
+    "refresh_lines": 0,
+    "frames": 0,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 0
+   }
+  },
+  {
+   "note": "frame 1 line 0",
+   "packet": "47560000000100003900cc8cd7d67244773472c8",
+   "words": "9003cc00cd08d607240777044703c802000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "stats": {
+    "packets": 1,
+    "bad": 0,
+    "late": 0,
+    "lines": 1,
+    "refresh_lines": 0,
+    "frames": 0,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 0
+   }
+  },
+  {
+   "note": "frame 1 line 1",
+   "packet": "4756000000010001d801040f42ff6ff7710d965c",
+   "words": "9003cc00cd08d607240777044703c802800d0401f400ff02ff067107d9005c060000000000000000000000000000000000000000000000000000000000000000",
+   "stats": {
+    "packets": 2,
+    "bad": 0,
+    "late": 0,
+    "lines": 2,
+    "refresh_lines": 0,
+    "frames": 0,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 0
+   }
+  },
+  {
+   "note": "frame 1 line 2",
+   "packet": "4756000000010002d6c70de5f8e603551bd86ae3",
+   "words": "9003cc00cd08d607240777044703c802800d0401f400ff02ff067107d9005c066c0d0d075f0ee60835001b05860de30a00000000000000000000000000000000",
+   "stats": {
+    "packets": 3,
+    "bad": 0,
+    "late": 0,
+    "lines": 3,
+    "refresh_lines": 0,
+    "frames": 0,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 0
+   }
+  },
+  {
+   "note": "frame 1 line 3",
+   "packet": "47560100000100038e44f96e3ac53452f7c28318",
+   "words": "9003cc00cd08d607240777044703c802800d0401f400ff02ff067107d9005c066c0d0d075f0ee60835001b05860de30ae408f904e306c50a4503f702280c1803",
+   "stats": {
+    "packets": 4,
+    "bad": 0,
+    "late": 0,
+    "lines": 4,
+    "refresh_lines": 0,
+    "frames": 0,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 0
+   }
+  },
+  {
+   "note": "frame 2 line 0",
+   "packet": "4756000000020000b7cb01876163eb33fec1c285",
+   "words": "7c0b010b76086301b30efe031c0c8502800d0401f400ff02ff067107d9005c066c0d0d075f0ee60835001b05860de30ae408f904e306c50a4503f702280c1803",
+   "stats": {
+    "packets": 5,
+    "bad": 0,
+    "late": 0,
+    "lines": 5,
+    "refresh_lines": 0,
+    "frames": 1,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 0
+   }
+  },
+  {
+   "note": "frame 2 line 2",
+   "packet": "475600000002000277333bc298e5e82bac534bd8",
+   "words": "7c0b010b76086301b30efe031c0c8502800d0401f400ff02ff067107d9005c0673073b03290ce508820eac0b3405d80be408f904e306c50a4503f702280c1803",
+   "stats": {
+    "packets": 6,
+    "bad": 0,
+    "late": 0,
+    "lines": 6,
+    "refresh_lines": 0,
+    "frames": 1,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 0
+   }
+  },
+  {
+   "note": "late packet of frame 1",
+   "packet": "4756000000010002d6c70de5f8e603551bd86ae3",
+   "words": "7c0b010b76086301b30efe031c0c8502800d0401f400ff02ff067107d9005c0673073b03290ce508820eac0b3405d80be408f904e306c50a4503f702280c1803",
+   "stats": {
+    "packets": 7,
+    "bad": 0,
+    "late": 1,
+    "lines": 6,
+    "refresh_lines": 0,
+    "frames": 1,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 0
+   }
+  },
+  {
+   "note": "frame 3 line 0",
+   "packet": "4756000000030000c248a3707a601ca754106a18",
+   "words": "240ca3080707600aca0154070601180a800d0401f400ff02ff067107d9005c0673073b03290ce508820eac0b3405d80be408f904e306c50a4503f702280c1803",
+   "stats": {
+    "packets": 8,
+    "bad": 0,
+    "late": 1,
+    "lines": 7,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 3 line 1",
+   "packet": "4756000000030001cd689121e6c0a116cdff9ca9",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90c73073b03290ce508820eac0b3405d80be408f904e306c50a4503f702280c1803",
+   "stats": {
+    "packets": 9,
+    "bad": 0,
+    "late": 1,
+    "lines": 8,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 3 line 2",
+   "packet": "4756000000030002eae4928794777e4868db5cc7",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70ce408f904e306c50a4503f702280c1803",
+   "stats": {
+    "packets": 10,
+    "bad": 0,
+    "late": 1,
+    "lines": 9,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 3 line 3",
+   "packet": "4756010000030003b9570446dfca2e81813824e4",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 11,
+    "bad": 0,
+    "late": 1,
+    "lines": 10,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 3 line 0",
+   "packet": "4756000000030000c248a3707a601ca754106a18",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 12,
+    "bad": 0,
+    "late": 1,
+    "lines": 11,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 3 line 1",
+   "packet": "4756000000030001cd689121e6c0a116cdff9ca9",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 13,
+    "bad": 0,
+    "late": 1,
+    "lines": 12,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 3 line 2",
+   "packet": "4756000000030002eae4928794777e4868db5cc7",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 14,
+    "bad": 0,
+    "late": 1,
+    "lines": 13,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 3 line 3",
+   "packet": "4756010000030003b9570446dfca2e81813824e4",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 15,
+    "bad": 0,
+    "late": 1,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "garbage",
+   "packet": "67617262616765",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 15,
+    "bad": 1,
+    "late": 1,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "wrong size",
+   "packet": "47560000000300000000000000",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 15,
+    "bad": 2,
+    "late": 1,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "line out of range",
+   "packet": "4756000000030004c248a3707a601ca754106a18",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 15,
+    "bad": 3,
+    "late": 1,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 65535 line 0",
+   "packet": "47560000ffff00003900cc8cd7d67244773472c8",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 16,
+    "bad": 3,
+    "late": 2,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 65535 line 1",
+   "packet": "47560000ffff0001d801040f42ff6ff7710d965c",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 17,
+    "bad": 3,
+    "late": 3,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 65535 line 2",
+   "packet": "47560000ffff0002d6c70de5f8e603551bd86ae3",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 18,
+    "bad": 3,
+    "late": 4,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 65535 line 3",
+   "packet": "47560100ffff00038e44f96e3ac53452f7c28318",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 19,
+    "bad": 3,
+    "late": 5,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 0 line 0",
+   "packet": "4756000000000000b7cb01876163eb33fec1c285",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 20,
+    "bad": 3,
+    "late": 6,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 0 line 1",
+   "packet": "4756000000000001961b9262723917774a94228d",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 21,
+    "bad": 3,
+    "late": 7,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 0 line 2",
+   "packet": "475600000000000277333bc298e5e82bac534bd8",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 22,
+    "bad": 3,
+    "late": 8,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "frame 0 line 3",
+   "packet": "4756010000000003b5e6b488b2485797d553aeca",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 23,
+    "bad": 3,
+    "late": 9,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  },
+  {
+   "note": "late refresh",
+   "packet": "4756020000010002eae4928794777e4868db5cc7",
+   "words": "240ca3080707600aca0154070601180ad60c91081e02c006110acd06f90fa90cae0e920479087704e4076808b50dc70c950b04076d04ca0fe80281018203e404",
+   "stats": {
+    "packets": 24,
+    "bad": 3,
+    "late": 10,
+    "lines": 14,
+    "refresh_lines": 0,
+    "frames": 2,
+    "lost_lines": 0,
+    "announces": 1,
+    "missing_lines": 2
+   }
+  }
+ ]
+}

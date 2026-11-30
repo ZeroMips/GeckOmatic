@@ -1,0 +1,46 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    Device block: the LiteX UART is device 0 (the console), then the null device.
+    Layout as in arch/csa65/devices/csadev.a65 by Andre Fachat.
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/*        Device-Block        */
+          .(
+          .word endd
+          .byt PK_DEV+$80
+          .word devstart
+	  .dsb P_NAME - P_RAM, $ff
+          .asc "devices",0,0
+
+devstart
+-sernr = "1"
+#include  "devices/ser_litex.a65"
+#include  "devices/nulldev.a65"
+#ifdef LX_ETH
+#include  "devices/eth_litex.a65"
+#endif
+#include  "devices/board_litex.a65"
+#ifdef CPU_CTRL_REBOOT
+#include  "devices/reboot_litex.a65"
+#endif
+          .word $ffff
+endd      .)

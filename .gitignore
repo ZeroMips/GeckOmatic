@@ -1,0 +1,17 @@
+# Fetched, built or generated: never committed.
+deps/
+build/
+__pycache__/
+*.pyc
+*.bit
+*.o65
+.pytest_cache/
+# local diagnostics
+*.trace
+host/geckos-view/target/
+driver/geckos-dma/*.ko
+driver/geckos-dma/*.o
+driver/geckos-dma/*.mod*
+driver/geckos-dma/.*.cmd
+driver/geckos-dma/Module.symvers
+driver/geckos-dma/modules.order

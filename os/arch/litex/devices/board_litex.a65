@@ -1,0 +1,252 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    Board I/O of the ECP5 Versa as a device: the alphanumeric (14 segment) display and the DIP switches.
+    Structure and device command handling follow devices/ser_acia.a65.
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/*
+ * Device "board0" (a:board0), polled from the timer tick (50 Hz):
+ *
+ *   written to : every character is shown on the display (one character wide: the last one stays). Lower case is shown as upper
+ *                case, '.' lights only the decimal point, form feed ($0c) and unknown characters blank the display,
+ *                other control characters (CR, LF) are ignored.
+ *   read from  : a line "XX" CR LF with the DIP switches (hex, after the polarity of LX_BOARD_CTRL) whenever they change, and once
+ *                when the reader attaches.
+ *
+ *   echo A >a:board0          shows A         cat a:board0          prints the DIP switches as they change
+ *
+ * The display registers are plain bytes of the bridge (litex.i65 LX_BOARD_*). seg14.i65 (tools/seg14.py) is the font.
+ */
+
+	.(
+	.word devend4
+	jmp prg4
+	.asc "board0",0
+
+/*
+ * status: Bit 	1 : 1= device not usable
+ *		6 : 1= we are transmitting (a stream is attached for output)
+ *	  	7 : 1= we are receiving (a stream is attached for input)
+ */
+	.data
+status	.byt 0
+instr	.byt 0
+outstr	.byt 0
+dipold	.byt 0
+dipnew	.byt 0		; the DIP switches have to be sent (first time, or they changed)
+opos	.byt 0		; next byte of obuf to send
+opend	.byt 0		; bytes of obuf still to send
+obuf	.dsb 4
+	.text
+
+prg4	cmp #DC_RES
+	beq devini
+	cmp #DC_TIMER
+	beq devtimer
+	jmp others
+
+devini	lda #0
+	sta status
+	sta instr
+	sta outstr
+	sta opend
+	sta dipnew
+	clc
+	rts
+
+devtimer .(
+	bit status			; characters for the display?
+	bvc dip
+tl	ldx instr
+	jsr GETC
+	bcs gerr
+	jsr putch
+	jmp tl
+gerr	cmp #E_EOF
+	bne dip
+	jsr txoff			; the writer has closed the stream
+dip	bit status			; somebody reading the DIP switches?
+	bpl tdone
+	lda opend
+	bne flush
+	lda dipnew
+	bne make
+	lda LX_BOARD_DIP
+	cmp dipold
+	beq tdone
+make	lda LX_BOARD_DIP
+	sta dipold
+	lda #0
+	sta dipnew
+	pha
+	lsr
+	lsr
+	lsr
+	lsr
+	jsr hex
+	sta obuf
+	pla
+	and #15
+	jsr hex
+	sta obuf+1
+	lda #13
+	sta obuf+2
+	lda #10
+	sta obuf+3
+	lda #0
+	sta opos
+	lda #4
+	sta opend
+flush	ldy opos
+	lda obuf,y
+	ldx outstr
+	jsr PUTC
+	bcs tdone			; stream full: the rest follows on the next tick
+	inc opos
+	dec opend
+	bne flush
+tdone	lda #E_OK
+	rts
+
+hex	cmp #10
+	bcc h1
+	adc #6
+h1	adc #"0"
+	rts
+	.)
+
+/*
+ * show the character in A
+ */
+putch	.(
+	cmp #$61			; lower case -> upper case
+	bcc up
+	cmp #$7b
+	bcs blank
+	sbc #$1f			; C = 0 here: minus $20
+up	cmp #$20
+	bcs printable
+	cmp #$0c			; form feed blanks the display, other control characters (CR, LF, ...) are ignored
+	beq blank
+	rts
+printable cmp #$60
+	bcs blank
+	sec
+	sbc #$20
+	asl
+	tay
+	lda seg14tab,y
+	sta LX_BOARD_ALNUM_LO
+	lda seg14tab+1,y
+	sta LX_BOARD_ALNUM_HI
+	rts
+blank	lda #0
+	sta LX_BOARD_ALNUM_LO
+	sta LX_BOARD_ALNUM_HI
+	rts
+	.)
+
+#include "seg14.i65"
+
+others    cmp #DC_GS
+          bne o1
+          lda status
+          and #DC_SW_TX
+          bne devonx
+          tya
+          sta instr
+          jmp ok
+devonx    jmp devon
+o1        cmp #DC_PS
+          bne o2
+          lda status
+          and #DC_SW_RX
+          bne devonx
+          tya
+          sta outstr
+okx       jmp ok
+o2        cmp #DC_RX_ON
+          bne o3
+	  lda #1			; the DIP switches are sent when the reader attaches
+	  sta dipnew
+          lda #DC_SW_RX
+          bne o2a
+o3        cmp #DC_TX_ON
+          bne o4
+          lda #DC_SW_TX
+o2a       ora status
+          sta status
+          bne okx
+o4        cmp #DC_RX_OFF
+          bne o5
+rxoff     lda status
+          and #DC_SW_RX
+          beq devoffx
+          ldx outstr
+          lda #SC_EOF
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_RX
+          sta status
+          lda #0
+          sta opend
+          jmp okx
+devoffx   jmp devoff
+o5        cmp #DC_TX_OFF
+          bne o6
+txoff     lda status
+          and #DC_SW_TX
+          beq devoffx
+          ldx instr
+          lda #SC_NUL
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_TX
+          sta status
+          jmp ok
+o6        cmp #DC_HS			; accepted and ignored
+          beq ok
+          cmp #DC_SPD
+          beq ok
+          cmp #DC_ST
+          beq ok
+          cmp #DC_BRKKEY
+          beq ok
+          cmp #DC_EXIT
+          bne onotimp
+          jsr rxoff
+          jsr txoff
+          lda status
+          ora #2
+          sta status
+          bne ok
+ok        lda #E_OK
+          .byt $2c
+devon     lda #E_DON
+          .byt $2c
+devoff    lda #E_DOFF
+          .byt $2c
+onotimp   lda #E_NOTIMP
+          cmp #1
+          rts
+
+devend4   .)

@@ -1,0 +1,16 @@
+/* Hello world in xa65 assembly for GeckOS (lib6502): the entry is `main`, A/Y point to the argument block. Build and run: tools/gkrun.py examples/hellos.a65 --cmd hellos */
+#include "lib6502.i65"
+
+main	.(
+	ldy #0
+l0	lda msg,y
+	beq done
+	ldx #STDOUT
+	sec			; block until the byte is written
+	jsr fputc		; preserves X and Y
+	iny
+	bne l0
+done	rts
+	.data
+msg	.asc "Hello from assembly on GeckOS!",13,10,0
+	.)

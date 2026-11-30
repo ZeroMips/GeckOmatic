@@ -1,0 +1,124 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    The device "reboot" (a:reboot): any byte written to it resets the 6502 (CSR cpu_ctrl_reboot). With the boot ROM in the gateware (docs/FLOPPY.md, gateware/bootrom.py) the 6502 then
+    starts in the BIOS again; without it through the vector page of the BRAM (a warm restart of GeckOS).
+    Structure and device command handling follow devices/board_litex.a65.
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/*
+ *   echo x >a:reboot
+ *
+ * The device is polled from the timer tick (50 Hz); the first byte that arrives starts the reboot. It cannot be read.
+ */
+
+	.(
+	.word devend5
+	jmp prg5
+	.asc "reboot",0
+
+	.data
+status	.byt 0
+instr	.byt 0
+	.text
+
+prg5	cmp #DC_RES
+	beq devini
+	cmp #DC_TIMER
+	beq devtimer
+	jmp others
+
+devini	lda #0
+	sta status
+	sta instr
+	clc
+	rts
+
+devtimer .(
+	bit status			; a writer attached?
+	bvc tdone
+	ldx instr
+	jsr GETC
+	bcs gerr
+	sei				; a byte arrived: reset the 6502 (the reset takes a few cycles, wait for it)
+	WRITE8(CPU_CTRL_REBOOT, 1)
+wait	jmp wait
+gerr	cmp #E_EOF
+	bne tdone
+	jsr txoff			; the writer has closed the stream
+tdone	lda #E_OK
+	rts
+	.)
+
+others    cmp #DC_GS
+          bne o1
+          lda status
+          and #DC_SW_TX
+          bne devonx
+          tya
+          sta instr
+          jmp ok
+devonx    jmp devon
+o1        cmp #DC_TX_ON
+          bne o2
+          lda status
+          ora #DC_SW_TX
+          sta status
+          jmp ok
+o2        cmp #DC_TX_OFF
+          bne o3
+txoff     lda status
+          and #DC_SW_TX
+          beq devoffx
+          ldx instr
+          lda #SC_NUL
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_TX
+          sta status
+          jmp ok
+devoffx   jmp devoff
+o3        cmp #DC_HS			; accepted and ignored
+          beq ok
+          cmp #DC_SPD
+          beq ok
+          cmp #DC_ST
+          beq ok
+          cmp #DC_BRKKEY
+          beq ok
+          cmp #DC_EXIT
+          bne onotimp
+          jsr txoff
+          lda status
+          ora #2
+          sta status
+          bne ok
+ok        lda #E_OK
+          .byt $2c
+devon     lda #E_DON
+          .byt $2c
+devoff    lda #E_DOFF
+          .byt $2c
+onotimp   lda #E_NOTIMP
+          cmp #1
+          rts
+
+devend5   .)

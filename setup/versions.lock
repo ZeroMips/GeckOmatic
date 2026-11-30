@@ -1,0 +1,8 @@
+# name                    repository                                                     commit    note
+# Dependencies beyond third_party/ecp5-pcie-core/setup/versions.lock (which pins migen, litex, litex-boards,
+# litescope, liteiclink, litepcie). Taken from the clean master checkouts in lattice-pcie/dev.
+litedram                  https://github.com/enjoy-digital/litedram.git                  4232944   DDR3 (ECP5DDRPHY), no CPU
+litespi                   https://github.com/litex-hub/litespi.git                       439b34a   SPI flash (USRMCLK on ECP5)
+pythondata-misc-tapcfg    https://github.com/litex-hub/pythondata-misc-tapcfg.git        a12c3f5   needed by the Verilator simulation
+liteeth                   https://github.com/enjoy-digital/liteeth.git                   9712c38  Ethernet (RGMII PHY for the two Versa PHYs, MAC, Etherbone)
+# llvm-mos-sdk v23.4.0 (llvm-mos-linux.tar.xz, sha256 0b1dbc8a...) is installed by setup.sh into deps/llvm-mos-sdk: C compiler for firmware/boot.

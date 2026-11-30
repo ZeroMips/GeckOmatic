@@ -1,0 +1,117 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    Copyright (C) 2026 Dirk Eibach, based on arch/csa65 by Andre Fachat
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+#ifndef _LITEX_H_
+#define _LITEX_H_
+
+/*
+ * The MMU is register compatible with the CS/A65 MMU: 16 x 8 bit registers at $eff0, one per 4 KB block of the
+ * CPU address space, each selecting one of 256 physical 4 KB blocks (1 MB). The registers reset to the identity map.
+ */
+#define   MMU       $eff0
+#define   BLKSIZ    $1000
+#define   BLKLOG    12	   /* number of addressbits valid in one BLKSIZ */
+
+#ifndef SYSPAGE
+#define   SYSPAGE   $0
+#endif
+
+/*
+ * Physical memory map (see docs/DESIGN.md): blocks $00-$0f BRAM, $10-$ef main RAM (DDR3), $f0-$ff SPI flash window.
+ * LX_MAIN_RAM_BLOCKS is the number of 4 KB main RAM blocks handed to the memory manager at startup (0 = BRAM only).
+ */
+#define	LX_RAM_FIRST	$10
+#ifndef LX_MAIN_RAM_BLOCKS
+#define	LX_MAIN_RAM_BLOCKS	64	/* $10-$4f: the rest of the main RAM is for the disk image, see below */
+#endif
+
+/*
+ * The FAT disk image (arch/litex/devices/drv_litex.a65) lives in physical memory from block LX_DISK_BLOCK on; it must not be
+ * part of the memory the kernel manages: LX_RAM_FIRST + LX_MAIN_RAM_BLOCKS <= LX_DISK_BLOCK. The CPU page LX_DISK_PAGE is
+ * the window through which the fsfat task reads the disk (SETBLK).
+ */
+#ifndef LX_DISK_BLOCK
+#define	LX_DISK_BLOCK	$50
+#endif
+#ifndef LX_DISK_PAGE
+#define	LX_DISK_PAGE	7
+#endif
+/*
+ * A second RAM range for the kernel above the disk image (os/Makefile computes it: from the first block behind the disk to block $ed, 0 blocks for
+ * a build without a disk). Nothing else lives there.
+ */
+#ifndef LX_RAM2_FIRST
+#define	LX_RAM2_FIRST	0
+#endif
+#ifndef LX_RAM2_BLOCKS
+#define	LX_RAM2_BLOCKS	0
+#endif
+#if LX_RAM2_BLOCKS && LX_RAM2_FIRST < LX_DISK_BLOCK
+#error the second main RAM range overlaps the disk image
+#endif
+#if LX_RAM_FIRST + LX_MAIN_RAM_BLOCKS > LX_DISK_BLOCK
+#error the main RAM given to the memory manager overlaps the disk image (LX_MAIN_RAM_BLOCKS, LX_DISK_BLOCK)
+#endif
+
+/*
+ * Scheduler tick: LX_TIMER_RELOAD = sys clock cycles per tick, computed by os/Makefile (clock / LX_TICK_HZ). xa evaluates
+ * expressions in 24 bits only, so this cannot be computed here: a clock of 50 or 75 MHz does not fit.
+ */
+#ifndef LX_TIMER_RELOAD
+#error LX_TIMER_RELOAD must be given with -DLX_TIMER_RELOAD=<cycles per tick> (see os/Makefile)
+#endif
+
+/* 6502 addresses of the LiteX CSRs: IO_BASE + slot*$80 + offset. Generated from csr.csv. */
+#include "csr.i65"
+
+/*
+ * LiteX CSRs are 32 bits wide and the bridge (gateware/csr_window.py) only forwards whole words: read byte 0 first (one
+ * bus read, the other bytes come from a latch), write bytes 0-2 into a latch and byte 3 last, which commits the word.
+ */
+/* write a constant to a 32 bit CSR: bytes 0, 1, 2, then 3 (commits) */
+#define	WRITE32(csr,val)	\
+	lda #<(val)		:\
+	sta csr			:\
+	lda #>(val)		:\
+	sta csr+1		:\
+	lda #<((val)>>16)	:\
+	sta csr+2		:\
+	lda #<((val)>>24)	:\
+	sta csr+3
+
+/* write a constant to a CSR of at most 8 bits: byte 0, then 3 (commits) */
+#define	WRITE8(csr,val)		\
+	lda #(val)		:\
+	sta csr			:\
+	sta csr+3
+
+/* Board I/O of the Versa: local registers of the bridge (gateware/board_io.py, gateware/local_regs.py), plain bytes without the CSR latch */
+#define	LX_BOARD_DIP		$ef81	/* R: the 8 DIP switches */
+#define	LX_BOARD_ALNUM_LO	$ef82	/* RW: display segments a b c d e f g h */
+#define	LX_BOARD_ALNUM_HI	$ef83	/* RW: display segments j k l m n p dp (bit 0-6) */
+#define	LX_BOARD_CTRL		$ef84	/* RW: bit 0 display active low, bit 1 DIP active low */
+
+/* Bits of the LiteX EventManager / UART registers used by the drivers */
+#define	UART_EV_TX	%00000001
+#define	UART_EV_RX	%00000010
+
+#endif

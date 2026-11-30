@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeckOS Target Console</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #1c2330; --muted: #6a7488; --line: #dfe3ea; --accent: #2457d6;
+  --read: #1f5fbf; --write: #c2261f; --io: #1a7f4b; --vec: #b36200; --irq: #a21caf; --sel: #fff3c4; --trig: #ffd9d6; --op: #eef3ff;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #11151c; --panel: #1a2029; --ink: #e5e9f0; --muted: #8b95a8; --line: #2b3340; --accent: #6b9bff;
+    --read: #7fb0ff; --write: #ff7b72; --io: #56d38f; --vec: #f0a64a; --irq: #e08cf5; --sel: #4a4320; --trig: #4d2623; --op: #1f2a3f; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { font-size: 16px; margin: 0; font-weight: 650; }
+.chip { font-family: var(--mono); font-size: 12px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--line); }
+.chip.armed { color: var(--vec); border-color: var(--vec); } .chip.done { color: var(--io); border-color: var(--io); }
+.chip.post-trigger { color: var(--irq); border-color: var(--irq); }
+button, select, input[type=text], input[type=number] { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+button { cursor: pointer; } button:hover { border-color: var(--accent); } button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+input.hex { width: 6em; font-family: var(--mono); }
+main { padding: 12px 16px; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) 300px; }
+main.one { display: block; max-width: 1400px; }
+main[hidden] { display: none; }
+td.hit, span.hit { background: var(--sel); } span.b { cursor: pointer; padding: 0 1px; } span.b:hover { background: var(--op); }
+@media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.trigger { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; margin-bottom: 12px; }
+.trigger label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 2px; }
+.tabs { display: flex; gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
+.tabs button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; font-size: 13px; }
+.scroll { max-height: 62vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 12.5px; }
+th { position: sticky; top: 0; background: var(--panel); text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 600; }
+td { padding: 1px 8px; white-space: nowrap; }
+tr:hover { background: var(--op); } tr.sel { background: var(--sel); } tr.trig { background: var(--trig); } tr.op td.txt { font-weight: 650; }
+td.r { color: var(--read); } td.w { color: var(--write); } tr.io td.txt { color: var(--io); } tr.vec td.txt { color: var(--vec); } tr.dummy { color: var(--muted); }
+td.num { text-align: right; color: var(--muted); }
+pre { margin: 0; font-family: var(--mono); font-size: 13px; white-space: pre-wrap; min-height: 6em; }
+canvas { width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 6px; display: block; }
+dl { display: grid; grid-template-columns: 7em 1fr; gap: 2px 8px; margin: 0; font-family: var(--mono); font-size: 12.5px; }
+dt { color: var(--muted); } dd { margin: 0; word-break: break-all; }
+.muted { color: var(--muted); } .err { color: var(--write); }
+.legend span { margin-right: 12px; font-size: 12px; } .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GeckOS Target</h1>
+  <nav id="nav" class="tabs" style="margin:0"></nav>
+  <span class="chip" id="state">…</span>
+  <span class="chip" id="counts"></span>
+  <span class="chip" id="source"></span>
+  <span style="flex:1"></span>
+  <button id="btnFetch">Fetch</button>
+  <button id="btnArm" class="primary">Arm</button>
+  <button id="btnStop">Stop</button>
+  <label class="muted"><input type="checkbox" id="auto"> auto</label>
+  <button id="btnExport">Export</button>
+  <button id="btnOpen">Open…</button><input type="file" id="file" accept=".json" hidden>
+</header>
+<div id="msg" class="muted" style="padding:6px 16px;min-height:1.8em"></div>
+<main id="sec-trace">
+<section>
+  <div class="card">
+    <div class="trigger">
+      <label>Preset
+        <select id="preset">
+          <option value="any">any cycle (capture now)</option>
+          <option value="uart">UART write committed ($E803, write)</option>
+          <option value="reset">reset vector read ($FFFC)</option>
+          <option value="irqv">IRQ vector read ($FFFE)</option>
+          <option value="mmu">any MMU register write ($EFF0-$EFFF)</option>
+          <option value="irq">IRQ line high</option>
+          <option value="custom">custom (fields)</option>
+        </select></label>
+      <label>address<input class="hex" id="adrv" value="0000" type="text"></label>
+      <label>addr mask<input class="hex" id="adrm" value="0000" type="text"></label>
+      <label>data<input class="hex" id="datv" value="00" type="text"></label>
+      <label>data mask<input class="hex" id="datm" value="00" type="text"></label>
+      <label>direction<select id="we"><option value="any">any</option><option value="read">read</option><option value="write">write</option></select></label>
+      <label>IRQ line<select id="irqf"><option value="any">any</option><option value="1">high</option><option value="0">low</option></select></label>
+      <label>after trigger<input class="hex" id="post" value="256" type="number" min="0"></label>
+    </div>
+    <div class="tabs" id="tabs"></div>
+    <div id="view"></div>
+  </div>
+</section>
+<aside>
+  <div class="card"><h3 style="margin:0 0 8px;font-size:14px">Selected cycle</h3><dl id="detail"><dt></dt><dd class="muted">click a row</dd></dl></div>
+  <div class="card" style="margin-top:12px"><h3 style="margin:0 0 8px;font-size:14px">Statistics</h3><dl id="stats"></dl></div>
+</aside>
+</main>
+
+<main id="sec-memory" hidden class="one">
+  <div class="card">
+    <div class="trigger">
+      <label>space<select id="mspace"><option value="cpu">cpu (through the MMU)</option><option value="phys">phys (6502 physical)</option><option value="bus">bus (SoC)</option><option value="flash">flash (offset)</option></select></label>
+      <label>address / symbol<input class="hex" style="width:12em" id="maddr" value="0x8000" type="text"></label>
+      <label>length<input class="hex" id="mlen" value="256" type="number" min="1" max="65536"></label>
+      <button id="mread" class="primary">Read</button><button id="mprev">‹</button><button id="mnext">›</button>
+      <label class="muted"><input type="checkbox" id="mio"> read I/O window (CSR reads)</label>
+      <label class="muted"><input type="checkbox" id="mforce"> write although the CPU runs</label>
+      <label>find (text or 0x..)<input type="text" id="msearch" style="width:11em"></label><button id="mfind">Find</button>
+    </div>
+    <div class="muted" id="mnote">double-click a byte to change it (the CPU must be halted unless "write although…")</div>
+    <div class="scroll" id="mout" style="margin-top:8px"></div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <div class="trigger"><strong style="margin-right:12px">CSRs</strong><label>filter<input type="text" id="cfilter" placeholder="uart, timer0, cpu_ctrl…"></label><button id="cload">List</button></div>
+    <div class="scroll" id="cout" style="max-height:30vh"></div>
+  </div>
+</main>
+
+<main id="sec-rom" hidden class="one">
+  <div class="card"><h3 style="margin:0 0 8px;font-size:14px">ROM modules (GeckOS image at the ROM base in BRAM)</h3><div id="romout"></div></div>
+  <div class="card" style="margin-top:12px"><h3 style="margin:0 0 8px;font-size:14px">Flash boot table</h3><div id="flashout" class="muted">—</div></div>
+</main>
+
+<main id="sec-fs" hidden class="one">
+  <div class="card">
+    <div class="trigger">
+      <label>disk<select id="fssrc"><option value="ram">RAM disk (physical memory)</option><option value="flash">flash</option></select></label>
+      <button id="fsup">‹ up</button><span id="fspath" style="font-family:var(--mono)">/</span>
+      <span style="flex:1"></span>
+      <label class="muted">upload to this directory<input type="file" id="fsfile"></label>
+      <button id="fsmkdir">New directory</button><button id="fsreload">Refresh</button>
+    </div>
+    <div class="muted" id="fsinfo"></div>
+    <div class="scroll" id="fsout" style="max-height:34vh"></div>
+  </div>
+  <div class="card" style="margin-top:12px"><h3 style="margin:0 0 8px;font-size:14px" id="fsprevname">Preview</h3><div id="fsprev" class="muted">click a file</div></div>
+</main>
+
+<main id="sec-debug" hidden class="one">
+  <div class="card">
+    <div class="trigger">
+      <span class="chip" id="cpustate">…</span>
+      <button id="dhalt">Halt</button><button id="dresume" class="primary">Resume</button>
+      <label>cycles<input class="hex" style="width:4em" id="dsteps" value="1" type="number" min="1" max="64"></label><button id="dstep">Step</button>
+      <button id="dreset">Reset (hold)</button><button id="drelease">Release</button>
+      <span style="flex:1"></span>
+      <label>breakpoint address / symbol<input type="text" id="bpaddr" style="width:12em" placeholder="preset, 0xF000, …"></label>
+      <label>on<select id="bpkind"><option value="x">execute / read</option><option value="w">write</option><option value="rw">read or write</option></select></label>
+      <button id="bpset" class="primary">Set breakpoint</button>
+    </div>
+    <div class="muted" id="dnote">A breakpoint is a hardware trigger in the bus trace that halts the CPU after the matching cycle. Resume continues. The 6502 registers are not visible to the host: the last instructions come from the bus trace.</div>
+  </div>
+  <div style="display:grid;gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin-top:12px">
+    <div class="card"><h3 style="margin:0 0 8px;font-size:14px">Last instructions <button id="dwhere" style="margin-left:8px">Refresh</button></h3><div class="scroll" id="dwhereout" style="max-height:34vh"></div></div>
+    <div class="card"><h3 style="margin:0 0 8px;font-size:14px">MMU map</h3><div class="scroll" id="dmmu" style="max-height:34vh"></div></div>
+  </div>
+  <div class="card" style="margin-top:12px"><h3 style="margin:0 0 8px;font-size:14px">Step cycles</h3><div class="scroll" id="dsteptab" style="max-height:24vh"></div></div>
+  <div class="card" style="margin-top:12px"><h3 style="margin:0 0 8px;font-size:14px">Zero page and stack <button id="dzp">$0000-$00FF</button> <button id="dstack">$0100-$01FF</button></h3><div class="scroll" id="dmem" style="max-height:30vh"></div></div>
+</main>
+
+<main id="sec-screen" hidden class="one">
+  <div class="card">
+    <div class="trigger">
+      <span class="chip" id="scrstate">…</span>
+      <button id="scrgrab" class="primary">Grab frame</button>
+      <label class="muted"><input type="checkbox" id="scrlive"> live</label>
+      <label>every n-th line<select id="scrrows"><option value="1">1 (full)</option><option value="2" selected>2 (faster)</option><option value="4">4 (fastest)</option></select></label>
+      <label>zoom<select id="scrzoom"><option value="fit">fit</option><option value="1">1x</option><option value="2">2x</option></select></label>
+      <button id="scrsave">Save PNG</button>
+      <span style="flex:1"></span>
+      <span class="muted" id="scrinfo"></span>
+    </div>
+    <div class="muted" id="scrnote">The frame is what Xosera sends to the monitor, captured into a DDR3 frame buffer and read over the bus. Over UARTBone a full 640x480 frame takes several seconds; PCIe needs a BAR0 window onto DDR3 (not built yet).</div>
+    <div style="margin-top:8px;overflow:auto"><img id="scrimg" alt="Xosera scanout" style="image-rendering:pixelated;max-width:100%;background:#000;min-height:120px;display:block"></div>
+  </div>
+</main>
+
+<main id="sec-console" hidden class="one">
+  <div class="card">
+    <pre id="conout" style="min-height:40vh;max-height:60vh;overflow:auto;background:var(--bg);padding:8px;border-radius:6px"></pre>
+    <div class="trigger" style="margin:8px 0 0"><input type="text" id="coninp" style="flex:1;font-family:var(--mono)" placeholder="type a command and press Enter (sent with CR)"><button id="consend" class="primary">Send</button><button id="conclear">Clear</button></div>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const hex = (n, w) => (n >>> 0).toString(16).toUpperCase().padStart(w, "0");
+let T = null;            // the decoded trace
+let sel = null;          // selected record index
+let tab = "cycles";
+let page = 0;
+const PAGE = 500;
+const F = { writes: false, io: false, ops: false, nodummy: false, text: "" };
+let poll = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function say(text, err) { const m = $("msg"); m.textContent = text || ""; m.className = err ? "err" : "muted"; }
+
+// Trigger -------------------------------------------------------------------------------------------
+const PRESETS = {
+  any:   { adrm: 0, adrv: 0 },
+  uart:  { adrv: 0xE803, adrm: 0xFFFF, we: "write" },
+  reset: { adrv: 0xFFFC, adrm: 0xFFFF, we: "read" },
+  irqv:  { adrv: 0xFFFE, adrm: 0xFFFF, we: "read" },
+  mmu:   { adrv: 0xEFF0, adrm: 0xFFF0, we: "write" },
+  irq:   { adrm: 0, adrv: 0, irqf: "1" },
+};
+function applyPreset() {
+  const p = PRESETS[$("preset").value];
+  if (!p) return;
+  $("adrv").value = hex(p.adrv || 0, 4); $("adrm").value = hex(p.adrm || 0, 4);
+  $("datv").value = "00"; $("datm").value = "00";
+  $("we").value = p.we || "any"; $("irqf").value = p.irqf || "any";
+}
+function triggerConfig() {
+  const h = (id) => parseInt($(id).value || "0", 16) || 0;
+  let fm = 0, fv = 0;
+  if ($("we").value !== "any") { fm |= 1; fv |= $("we").value === "write" ? 1 : 0; }
+  if ($("irqf").value !== "any") { fm |= 4; fv |= $("irqf").value === "1" ? 4 : 0; }
+  return { adr_mask: h("adrm"), adr_value: h("adrv"), data_mask: h("datm"), data_value: h("datv"),
+           flags_mask: fm, flags_value: fv, post_count: parseInt($("post").value || "0", 10) || 0 };
+}
+
+// Status / fetch ------------------------------------------------------------------------------------
+async function refreshStatus() {
+  try {
+    const s = await api("/api/status");
+    const st = $("state"); st.textContent = s.state_name; st.className = "chip " + s.state_name;
+    $("counts").textContent = `${s.count}/${s.depth} records` + (s.lost ? `, ${s.lost} lost` : "");
+    return s;
+  } catch (e) { say(e.message, true); }
+}
+async function fetchTrace(nofetch) {
+  say("fetching…");
+  try {
+    T = await api("/api/trace" + (nofetch ? "?nofetch=1" : ""));
+    sel = null; page = T.meta.trigger_index != null ? Math.floor(T.meta.trigger_index / PAGE) : 0;
+    say(T.records.length ? `${T.records.length} cycles, ${T.instructions.length} instructions` : "the trace buffer is empty");
+    render(); renderStats(); renderDetail();
+  } catch (e) { say(e.message, true); }
+}
+async function arm() {
+  try { await api("/api/arm", triggerConfig()); say("armed"); startPoll(); refreshStatus(); } catch (e) { say(e.message, true); }
+}
+function startPoll() {
+  stopPoll();
+  poll = setInterval(async () => {
+    const s = await refreshStatus();
+    if (s && s.state === 3) { stopPoll(); if ($("auto").checked) fetchTrace(); else say("triggered: press Fetch"); }
+  }, 500);
+}
+function stopPoll() { if (poll) { clearInterval(poll); poll = null; } }
+
+// Rendering -----------------------------------------------------------------------------------------
+const TABS = [["cycles", "Cycles"], ["insns", "Instructions"], ["console", "UART console"], ["timeline", "Timeline"], ["mmu", "MMU"]];
+function renderTabs() {
+  const t = $("tabs"); t.textContent = "";
+  for (const [id, name] of TABS) {
+    const b = document.createElement("button"); b.textContent = name; if (id === tab) b.className = "on";
+    b.onclick = () => { tab = id; renderTabs(); render(); }; t.appendChild(b);
+  }
+}
+function mmuAt(idx) {
+  const m = Array.from({ length: 16 }, (_, i) => i);
+  if (T) for (const [i, n, d] of T.mmu_log) { if (i <= idx) m[n] = d; }
+  return m;
+}
+function rowClass(r, idx) {
+  let c = [];
+  if (r.io) c.push("io"); if (r.role === "vec") c.push("vec"); if (r.role === "op") c.push("op"); if (r.role === "dummy") c.push("dummy");
+  if (T.meta.trigger_index === idx) c.push("trig"); if (sel === idx) c.push("sel");
+  return c.join(" ");
+}
+function passes(r) {
+  if (F.writes && !r.we) return false;
+  if (F.io && !r.io) return false;
+  if (F.ops && r.role !== "op") return false;
+  if (F.nodummy && r.role === "dummy") return false;
+  if (F.text) { const hay = `${hex(r.adr, 4)} ${hex(r.data, 2)} ${r.region} ${r.text}`.toLowerCase(); if (!hay.includes(F.text)) return false; }
+  return true;
+}
+function td(text, cls) { const c = document.createElement("td"); c.textContent = text; if (cls) c.className = cls; return c; }
+function render() {
+  const v = $("view"); v.textContent = "";
+  if (!T) { v.innerHTML = '<span class="muted">Arm the trigger, then Fetch. Or Fetch now to see what the buffer holds.</span>'; return; }
+  if (tab === "cycles") renderCycles(v); else if (tab === "insns") renderInsns(v);
+  else if (tab === "console") { const p = document.createElement("pre"); p.textContent = T.console || "(nothing sent to the UART in this trace)"; v.appendChild(p); }
+  else if (tab === "timeline") renderTimeline(v); else renderMmu(v);
+}
+function renderCycles(v) {
+  const tb = document.createElement("div"); tb.className = "toolbar";
+  const mk = (key, label) => { const l = document.createElement("label"); const c = document.createElement("input"); c.type = "checkbox"; c.checked = F[key];
+    c.onchange = () => { F[key] = c.checked; page = 0; render(); }; l.append(c, " " + label); tb.appendChild(l); };
+  mk("writes", "writes"); mk("io", "I/O window"); mk("ops", "instruction starts"); mk("nodummy", "hide dummy reads");
+  const q = document.createElement("input"); q.type = "text"; q.placeholder = "filter text / address"; q.value = F.text;
+  q.oninput = () => { F.text = q.value.toLowerCase(); page = 0; clearTimeout(q._t); q._t = setTimeout(render, 200); }; tb.appendChild(q);
+  const rows = []; T.records.forEach((r, i) => { if (passes(r)) rows.push(i); });
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE)); page = Math.min(page, pages - 1);
+  const prev = document.createElement("button"); prev.textContent = "‹"; prev.onclick = () => { page = Math.max(0, page - 1); render(); };
+  const next = document.createElement("button"); next.textContent = "›"; next.onclick = () => { page = Math.min(pages - 1, page + 1); render(); };
+  const info = document.createElement("span"); info.className = "muted"; info.textContent = `${rows.length} shown · page ${page + 1}/${pages}`;
+  tb.append(prev, next, info);
+  if (T.meta.trigger_index != null) { const g = document.createElement("button"); g.textContent = "go to trigger";
+    g.onclick = () => { const k = rows.indexOf(T.meta.trigger_index); if (k >= 0) { page = Math.floor(k / PAGE); sel = T.meta.trigger_index; render(); renderDetail(); } }; tb.appendChild(g); }
+  v.appendChild(tb);
+  const wrap = document.createElement("div"); wrap.className = "scroll";
+  const t = document.createElement("table");
+  t.innerHTML = "<thead><tr><th>#</th><th>t (clk)</th><th>Δ</th><th>addr</th><th></th><th>data</th><th>region</th><th>decoded</th></tr></thead>";
+  const body = document.createElement("tbody");
+  for (const i of rows.slice(page * PAGE, (page + 1) * PAGE)) {
+    const r = T.records[i], tr = document.createElement("tr"); tr.className = rowClass(r, i);
+    tr.append(td(i, "num"), td(r.t, "num"), td(r.dt, "num"), td(hex(r.adr, 4)), td(r.we ? "W" : "R", r.we ? "w" : "r"), td(hex(r.data, 2)), td(r.region), td(r.text || "", "txt"));
+    tr.onclick = () => { sel = i; render(); renderDetail(); }; body.appendChild(tr);
+  }
+  t.appendChild(body); wrap.appendChild(t); v.appendChild(wrap);
+}
+function renderInsns(v) {
+  const wrap = document.createElement("div"); wrap.className = "scroll"; const t = document.createElement("table");
+  t.innerHTML = "<thead><tr><th>#</th><th>pc</th><th>symbol</th><th>bytes</th><th>instruction</th><th>cycles</th><th></th></tr></thead>";
+  const body = document.createElement("tbody");
+  T.instructions.slice(0, 4000).forEach((n, k) => {
+    const tr = document.createElement("tr"); if (sel === n.first) tr.className = "sel";
+    tr.append(td(k, "num"), td(hex(n.pc, 4)), td(n.sym || ""), td(n.bytes.map((b) => hex(b, 2)).join(" ")), td(n.text, "txt"), td(n.ncycles, "num"), td(n.exact ? "" : "~"));
+    tr.onclick = () => { sel = n.first; tab = "cycles"; page = Math.floor(sel / PAGE); renderTabs(); render(); renderDetail(); }; body.appendChild(tr);
+  });
+  t.appendChild(body); wrap.appendChild(t); v.appendChild(wrap);
+  const n = document.createElement("div"); n.className = "muted"; n.style.marginTop = "6px";
+  n.textContent = T.instructions.length && !T.instructions[0].exact ? "~ = boundaries found by following the fetch addresses (no SYNC pin on the soft core): approximate" : "";
+  v.appendChild(n);
+}
+function renderTimeline(v) {
+  const lg = document.createElement("div"); lg.className = "legend";
+  lg.innerHTML = '<span><i style="background:var(--read)"></i>read</span><span><i style="background:var(--write)"></i>write</span><span><i style="background:var(--io)"></i>I/O</span><span><i style="background:var(--vec)"></i>vector</span><span><i style="background:var(--irq)"></i>IRQ high</span>';
+  v.appendChild(lg);
+  const cv = document.createElement("canvas"); v.appendChild(cv);
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth || 800, H = 360; cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const css = getComputedStyle(document.documentElement), col = (n) => css.getPropertyValue(n).trim();
+  const tmax = Math.max(1, ...T.records.map((r) => r.t)), px = (r) => 30 + (W - 40) * r.t / tmax, py = (r) => H - 14 - (H - 24) * r.adr / 65535;
+  g.strokeStyle = col("--line"); g.fillStyle = col("--muted"); g.font = "10px monospace";
+  for (const a of [0, 0x4000, 0x8000, 0xC000, 0xFFFF]) { const y = H - 14 - (H - 24) * a / 65535; g.beginPath(); g.moveTo(30, y); g.lineTo(W - 4, y); g.stroke(); g.fillText(hex(a, 4), 0, y + 3); }
+  T.records.forEach((r, i) => {
+    g.fillStyle = r.irq ? col("--irq") : r.role === "vec" ? col("--vec") : r.io ? col("--io") : r.we ? col("--write") : col("--read");
+    g.fillRect(px(r) - 1, py(r) - 1, 3, 3);
+    if (i === sel) { g.strokeStyle = col("--ink"); g.strokeRect(px(r) - 4, py(r) - 4, 9, 9); }
+  });
+  if (T.meta.trigger_index != null) { const r = T.records[T.meta.trigger_index]; g.strokeStyle = col("--write"); g.beginPath(); g.moveTo(px(r), 0); g.lineTo(px(r), H); g.stroke(); }
+  cv.onclick = (ev) => {
+    const b = cv.getBoundingClientRect(), x = ev.clientX - b.left, y = ev.clientY - b.top; let best = null, bd = 1e9;
+    T.records.forEach((r, i) => { const d = (px(r) - x) ** 2 + (py(r) - y) ** 2; if (d < bd) { bd = d; best = i; } });
+    if (best != null) { sel = best; render(); renderDetail(); }
+  };
+  const n = document.createElement("div"); n.className = "muted"; n.textContent = "x: time in sys clocks, y: CPU address. Click a point to select it (the Cycles tab shows it in context)."; v.appendChild(n);
+}
+function renderMmu(v) {
+  const idx = sel == null ? T.records.length - 1 : sel, m = mmuAt(idx);
+  const p = document.createElement("div"); p.className = "muted"; p.textContent = `Mapping after cycle ${idx} (identity until a write is seen; the trace starts mid-run, so earlier writes are unknown).`;
+  v.appendChild(p);
+  const t = document.createElement("table"); t.innerHTML = "<thead><tr><th>CPU page</th><th>CPU range</th><th>physical block</th><th>physical range</th></tr></thead>";
+  const b = document.createElement("tbody");
+  m.forEach((blk, n) => { const tr = document.createElement("tr"); tr.append(td(n), td(`${hex(n << 12, 4)}-${hex((n << 12) | 0xFFF, 4)}`), td("$" + hex(blk, 2) + (blk !== n ? "  *" : "")), td(`${hex(blk << 12, 5)}-${hex((blk << 12) | 0xFFF, 5)}`)); b.appendChild(tr); });
+  t.appendChild(b); v.appendChild(t);
+  if (T.mmu_log.length) { const l = document.createElement("div"); l.className = "muted"; l.style.marginTop = "8px"; l.textContent = "writes in this trace: " + T.mmu_log.map(([i, n, d]) => `#${i} MMU[${n}]=$${hex(d, 2)}`).join("  "); v.appendChild(l); }
+}
+function renderDetail() {
+  const d = $("detail"); d.textContent = "";
+  if (sel == null || !T) { d.innerHTML = '<dt></dt><dd class="muted">click a row</dd>'; return; }
+  const r = T.records[sel];
+  const rows = [["cycle", `#${sel}  t=${r.t} clk  (+${r.dt})`], ["address", `$${hex(r.adr, 4)}` + (r.io ? "  (I/O window)" : `  → phys $${hex(r.phys, 5)}`)],
+    ["data", `$${hex(r.data, 2)}  ${r.we ? "written" : "read"}` + (r.data >= 32 && r.data < 127 ? `  '${String.fromCharCode(r.data)}'` : "")],
+    ["region", r.region], ["decoded", r.text || "—"], ["lines", ["irq", "nmi", "rst", "sync"].filter((k) => r[k]).join(" ") || "none active"]];
+  if (r.in_insn != null) { const n = T.instructions[r.in_insn]; rows.push(["instruction", `$${hex(n.pc, 4)}  ${n.text}`]); }
+  for (const [k, val] of rows) { const a = document.createElement("dt"), b = document.createElement("dd"); a.textContent = k; b.textContent = val; d.append(a, b); }
+}
+function renderStats() {
+  const s = $("stats"); s.textContent = "";
+  if (!T) return;
+  const st = T.stats || {}, m = T.meta || {};
+  for (const [k, v] of [["cycles", st.cycles], ["I/O cycles", st.io], ["writes", st.writes], ["instructions", st.instructions], ["IRQ high", st.irq_cycles],
+                        ["trigger at", m.trigger_index == null ? "—" : "#" + m.trigger_index], ["lost", m.lost]]) {
+    const a = document.createElement("dt"), b = document.createElement("dd"); a.textContent = k; b.textContent = v == null ? "—" : v; s.append(a, b);
+  }
+}
+
+
+// Sections ------------------------------------------------------------------------------------------
+const SECTIONS = [["trace", "Bus trace"], ["memory", "Memory"], ["rom", "ROM"], ["fs", "FS"], ["debug", "Debug"], ["screen", "Screen"], ["console", "Console"]];
+let section = "trace", fsPath = "/", mem = null, timers = [];
+function showSection(id) {
+  section = id; timers.forEach(clearInterval); timers = [];
+  for (const [sid] of SECTIONS) $("sec-" + sid).hidden = sid !== id;
+  const n = $("nav"); n.textContent = "";
+  for (const [sid, name] of SECTIONS) { const b = document.createElement("button"); b.textContent = name; if (sid === id) b.className = "on"; b.onclick = () => showSection(sid); n.appendChild(b); }
+  say("");
+  if (id === "memory") { if (!mem) loadMem(); } else if (id === "rom") loadRom(); else if (id === "fs") loadFs();
+  else if (id === "debug") { refreshCpu(); loadWhere(); timers.push(setInterval(refreshCpu, 1000)); }
+  else if (id === "console") { pollConsole(); timers.push(setInterval(pollConsole, 700)); }
+  else if (id === "screen") { screenStatus(); }
+}
+
+// Screen: Xosera scanout capture --------------------------------------------------------------------
+let scrBusy = false, scrUrl = null, scrLast = 0;
+async function screenStatus() {
+  try {
+    const s = await api("/api/screen"); const c = $("scrstate");
+    if (!s.available) { c.textContent = "no scanout capture in this SoC"; c.className = "chip"; return s; }
+    c.textContent = "frame " + s.frame + (s.busy ? " · capturing" : s.done ? " · ready" : " · idle") + (s.bad ? " · BAD" : "");
+    c.className = "chip" + (s.bad ? " armed" : s.done ? " done" : "");
+    return s;
+  } catch (e) { say(e.message, true); }
+}
+async function screenGrab() {
+  if (scrBusy) return; scrBusy = true; $("scrgrab").disabled = true;
+  const t0 = performance.now();
+  try {
+    const r = await fetch("/api/screen/frame?grab=1&rowstep=" + $("scrrows").value, { cache: "no-store" });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || r.statusText); }
+    const blob = await r.blob();
+    if (scrUrl) URL.revokeObjectURL(scrUrl);
+    scrUrl = URL.createObjectURL(blob); const img = $("scrimg"); img.src = scrUrl;
+    const z = $("scrzoom").value; img.style.width = z === "fit" ? "100%" : (parseInt(z, 10) * parseInt(r.headers.get("X-Width"), 10)) + "px";
+    const dt = (performance.now() - t0) / 1000;
+    $("scrinfo").textContent = r.headers.get("X-Width") + "x" + r.headers.get("X-Height") + " · frame " + r.headers.get("X-Frame") + " · " + dt.toFixed(1) + " s";
+    $("scrstate").textContent = "frame " + r.headers.get("X-Frame") + " · ready" + (r.headers.get("X-Bad") === "1" ? " · BAD" : "");
+    say("");
+  } catch (e) { say(e.message, true); $("scrlive").checked = false; }
+  scrBusy = false; $("scrgrab").disabled = false;
+  if ($("scrlive").checked && section === "screen") setTimeout(screenGrab, 50);
+}
+$("scrgrab").onclick = screenGrab;
+$("scrlive").onchange = () => { if ($("scrlive").checked) screenGrab(); };
+$("scrsave").onclick = () => { if (!scrUrl) return say("grab a frame first", true); const a = document.createElement("a"); a.href = scrUrl; a.download = "xosera.png"; a.click(); };
+const bytesOf = (h) => Uint8Array.from(h.match(/../g) || [], (x) => parseInt(x, 16));
+const hexOf = (b) => Array.from(b, (x) => hex(x, 2)).join("");
+
+// Hex viewer: rows of 16, editable bytes, symbol labels, highlighted search hits.
+function renderHex(el, addr, bytes, labels, hits, onEdit) {
+  el.textContent = "";
+  const t = document.createElement("table"), body = document.createElement("tbody");
+  for (let o = 0; o < bytes.length; o += 16) {
+    const tr = document.createElement("tr"), a = addr + o;
+    tr.appendChild(td(hex(a, a > 0xFFFF ? 8 : 4), "num"));
+    const cells = document.createElement("td"); cells.style.whiteSpace = "pre";
+    for (let i = 0; i < 16; i++) {
+      if (o + i >= bytes.length) { cells.append(document.createTextNode("   ")); continue; }
+      const sp = document.createElement("span"); sp.className = "b" + (hits && hits.has(o + i) ? " hit" : ""); sp.textContent = hex(bytes[o + i], 2);
+      if (onEdit) sp.ondblclick = () => onEdit(o + i, bytes[o + i]);
+      cells.append(sp, document.createTextNode(i === 7 ? "  " : " "));
+    }
+    tr.appendChild(cells);
+    tr.appendChild(td(Array.from(bytes.slice(o, o + 16), (x) => x >= 32 && x < 127 ? String.fromCharCode(x) : ".").join("")));
+    let lab = ""; for (let i = 0; i < 16; i++) if (labels && labels[a + i]) lab += (lab ? ", " : "") + labels[a + i];
+    tr.appendChild(td(lab, "muted")); body.appendChild(tr);
+  }
+  t.appendChild(body); el.appendChild(t);
+}
+
+// Memory --------------------------------------------------------------------------------------------
+async function loadMem(addr) {
+  if (addr != null) $("maddr").value = typeof addr === "number" ? "0x" + addr.toString(16) : addr;
+  try {
+    const q = new URLSearchParams({ space: $("mspace").value, addr: $("maddr").value, len: $("mlen").value, io: $("mio").checked ? "1" : "0" });
+    const r = await api("/api/mem?" + q); mem = { space: r.space, addr: r.addr, bytes: bytesOf(r.hex), labels: r.labels, hits: new Set() };
+    drawMem(); say(`${mem.bytes.length} bytes from ${r.space} ${"0x" + r.addr.toString(16)}`);
+  } catch (e) { say(e.message, true); }
+}
+function drawMem() {
+  if (!mem) return;
+  renderHex($("mout"), mem.addr, mem.bytes, mem.labels, mem.hits, async (off, old) => {
+    const v = prompt(`new value for ${"0x" + (mem.addr + off).toString(16)} (hex)`, hex(old, 2)); if (v === null) return;
+    try { await api("/api/mem", { space: mem.space, addr: "0x" + (mem.addr + off).toString(16), hex: hex(parseInt(v, 16) & 255, 2), force: $("mforce").checked }); loadMem(); }
+    catch (e) { say(e.message, true); }
+  });
+}
+function findMem() {
+  if (!mem) return; const q = $("msearch").value; if (!q) return;
+  const pat = /^0x[0-9a-f]+$/i.test(q) ? bytesOf(q.slice(2).padStart(Math.ceil((q.length - 2) / 2) * 2, "0")) : Uint8Array.from(q, (c) => c.charCodeAt(0));
+  mem.hits = new Set(); let first = -1, n = 0;
+  for (let i = 0; i + pat.length <= mem.bytes.length; i++) { let ok = true; for (let k = 0; k < pat.length; k++) if (mem.bytes[i + k] !== pat[k]) { ok = false; break; }
+    if (ok) { n++; if (first < 0) first = i; for (let k = 0; k < pat.length; k++) mem.hits.add(i + k); } }
+  drawMem(); say(n ? `${n} match${n > 1 ? "es" : ""}, first at 0x${(mem.addr + first).toString(16)}` : "not found in the bytes shown");
+}
+async function loadCsrs() {
+  try {
+    const r = await api("/api/csr"), f = $("cfilter").value.toLowerCase(), el = $("cout"); el.textContent = "";
+    const t = document.createElement("table"); t.innerHTML = "<thead><tr><th>name</th><th>bus address</th><th>mode</th><th>value</th><th></th></tr></thead>"; const b = document.createElement("tbody");
+    for (const c of r.csrs.filter((c) => !f || c.name.toLowerCase().includes(f)).slice(0, 300)) {
+      const tr = document.createElement("tr"), v = td("", "num"), act = document.createElement("td");
+      const rd = document.createElement("button"); rd.textContent = "read"; rd.onclick = async () => { try { const x = await api("/api/csr?name=" + c.name); v.textContent = "0x" + x.value.toString(16) + " (" + x.value + ")"; } catch (e) { say(e.message, true); } };
+      act.appendChild(rd);
+      if (c.mode === "rw") { const wr = document.createElement("button"); wr.textContent = "write"; wr.onclick = async () => { const x = prompt(`value for ${c.name}`); if (x === null) return; try { await api("/api/csr", { name: c.name, value: x }); say(`${c.name} written`); } catch (e) { say(e.message, true); } }; act.appendChild(wr); }
+      tr.append(td(c.name), td("0x" + hex(c.addr, 8)), td(c.mode), v, act); b.appendChild(tr);
+    }
+    t.appendChild(b); el.appendChild(t);
+  } catch (e) { say(e.message, true); }
+}
+
+// ROM / flash ---------------------------------------------------------------------------------------
+async function loadRom() {
+  try {
+    const r = await api("/api/rom"), el = $("romout"); el.textContent = "";
+    const t = document.createElement("table"); t.innerHTML = "<thead><tr><th>module</th><th>address</th><th>end</th><th>size</th><th>kind</th><th>flags</th><th>RAM pages</th><th>stdin/out</th><th></th></tr></thead>"; const b = document.createElement("tbody");
+    for (const m of r.modules) {
+      const tr = document.createElement("tr"), act = document.createElement("td");
+      const v = document.createElement("button"); v.textContent = "view"; v.onclick = () => { $("mspace").value = "cpu"; $("mlen").value = Math.min(m.size, 4096); showSection("memory"); loadMem(m.address); };
+      const d = document.createElement("a"); d.href = "/api/rom/get?name=" + encodeURIComponent(m.name); d.textContent = " download"; act.append(v, d);
+      tr.append(td(m.name), td("$" + hex(m.address, 4)), td("$" + hex(m.end, 4)), td(m.size, "num"), td(m.kind), td((m.autoexec ? "autoexec " : "") + (m.restart ? "restart" : "")), td(m.ram_pages, "num"), td(`${m.stdin}/${m.stdout}`), act); b.appendChild(tr);
+    }
+    t.appendChild(b); el.appendChild(t);
+    const f = $("flashout"); f.textContent = "";
+    if (r.flash) { const ft = document.createElement("table"); ft.innerHTML = "<thead><tr><th>name</th><th>flash offset</th><th>bytes</th><th>load (phys)</th></tr></thead>"; const fb = document.createElement("tbody");
+      for (const e of r.flash) { const tr = document.createElement("tr"); tr.append(td(e.name + (e.flags ? "  (boot)" : "")), td("0x" + hex(e.offset, 6)), td(e.length, "num"), td("$" + hex(e.phys, 5))); fb.appendChild(tr); }
+      ft.appendChild(fb); f.appendChild(ft); } else f.textContent = "no boot table in the flash (tools/flash_image.py builds one)";
+  } catch (e) { say(e.message, true); }
+}
+
+// FS ------------------------------------------------------------------------------------------------
+const fsq = (p) => `src=${$("fssrc").value}&path=${encodeURIComponent(p)}`;
+async function loadFs() {
+  try {
+    const r = await api("/api/fs/ls?" + fsq(fsPath)); $("fspath").textContent = fsPath;
+    $("fsinfo").textContent = `${r.label || "(no label)"} · ${r.free} bytes free`;
+    const el = $("fsout"); el.textContent = ""; const t = document.createElement("table");
+    t.innerHTML = "<thead><tr><th>name</th><th>size</th><th>date</th><th></th></tr></thead>"; const b = document.createElement("tbody");
+    for (const e of r.entries.filter((e) => e.name !== ".")) {
+      const tr = document.createElement("tr"), act = document.createElement("td");
+      const name = td(e.name + (e.dir ? "/" : ""), "txt"); name.style.cursor = "pointer";
+      const full = (fsPath.replace(/\/$/, "")) + "/" + e.name;
+      name.onclick = () => { if (e.name === "..") { fsUp(); } else if (e.dir) { fsPath = full; loadFs(); } else previewFile(full, e.size); };
+      if (!e.dir) { const d = document.createElement("a"); d.href = "/api/fs/get?" + fsq(full); d.textContent = "download"; act.appendChild(d); }
+      if (e.name !== "..") { const x = document.createElement("button"); x.textContent = "delete"; x.style.marginLeft = "8px";
+        x.onclick = async () => { if (!confirm(`delete ${full}?`)) return; try { await api("/api/fs/rm?" + fsq(full), { path: full }); loadFs(); } catch (er) { say(er.message, true); } }; act.appendChild(x); }
+      tr.append(name, td(e.dir ? "" : e.size, "num"), td(e.date + " " + e.time), act); b.appendChild(tr);
+    }
+    t.appendChild(b); el.appendChild(t);
+  } catch (e) { say(e.message, true); }
+}
+function fsUp() { fsPath = fsPath.replace(/\/[^/]*\/?$/, "") || "/"; loadFs(); }
+async function previewFile(path, size) {
+  $("fsprevname").textContent = path + `  (${size} bytes)`; const el = $("fsprev"); el.textContent = "";
+  try {
+    const buf = new Uint8Array(await (await fetch("/api/fs/get?" + fsq(path))).arrayBuffer()), head = buf.slice(0, 2048);
+    const text = head.every((c) => c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127));
+    if (text) { const p = document.createElement("pre"); p.textContent = new TextDecoder().decode(head) + (buf.length > 2048 ? "\n…" : ""); el.appendChild(p); }
+    else { const w = document.createElement("div"); w.className = "scroll"; w.style.maxHeight = "30vh"; renderHex(w, 0, head, {}, null, null); el.appendChild(w); }
+  } catch (e) { say(e.message, true); }
+}
+
+// Debug ---------------------------------------------------------------------------------------------
+function showCpu(st) {
+  const c = $("cpustate"), why = ["reset", "halt", "trace_halt"].filter((k) => st[k]);
+  c.textContent = st.running ? "running" : "stopped: " + why.map((k) => k === "trace_halt" ? "breakpoint" : k).join(", "); c.className = "chip " + (st.running ? "done" : "armed");
+  const el = $("dmmu"); el.textContent = ""; const t = document.createElement("table"); t.innerHTML = "<thead><tr><th>CPU</th><th>physical block</th></tr></thead>"; const b = document.createElement("tbody");
+  (st.mmu || []).forEach((blk, p) => { const tr = document.createElement("tr"); tr.append(td(`${hex(p << 12, 4)}-${hex((p << 12) | 0xFFF, 4)}`), td("$" + hex(blk, 2) + (blk !== p ? "  *" : ""))); b.appendChild(tr); });
+  t.appendChild(b); el.appendChild(t);
+}
+async function refreshCpu() { try { showCpu(await api("/api/cpu")); } catch (e) { say(e.message, true); } }
+async function cpuAct(body) {
+  try { const r = await api("/api/cpu", body); showCpu(r.state); return r; } catch (e) { say(e.message, true); }
+}
+async function loadWhere() {
+  try {
+    const r = await api("/api/cpu", { action: "where", count: 14 }); showCpu(r.state); const el = $("dwhereout"); el.textContent = "";
+    const t = document.createElement("table"); const b = document.createElement("tbody");
+    for (const i of r.instructions) { const tr = document.createElement("tr"); tr.append(td(hex(i.pc, 4)), td(i.bytes.map((x) => hex(x, 2)).join(" ")), td(i.sym || ""), td(i.text + (i.exact ? "" : " ~"), "txt")); b.appendChild(tr); }
+    t.appendChild(b); el.appendChild(t); if (!r.instructions.length) el.textContent = "(the trace buffer holds no decodable instructions: arm a trigger on the Bus trace tab, or set a breakpoint)";
+  } catch (e) { say(e.message, true); }
+}
+async function showMemTo(el, addr) {
+  try { const r = await api(`/api/mem?space=cpu&addr=${addr}&len=256`); renderHex(el, r.addr, bytesOf(r.hex), r.labels, null, null); } catch (e) { say(e.message, true); }
+}
+
+// Console -------------------------------------------------------------------------------------------
+async function pollConsole() {
+  try { const r = await api("/api/console"), o = $("conout"), stick = o.scrollTop + o.clientHeight >= o.scrollHeight - 20; o.textContent = r.text; if (stick) o.scrollTop = o.scrollHeight; } catch (e) { say(e.message, true); }
+}
+async function sendConsole() {
+  const i = $("coninp"); if (!i.value && i.value !== "") return;
+  try { await api("/api/console", { text: i.value + "\r" }); i.value = ""; setTimeout(pollConsole, 200); } catch (e) { say(e.message, true); }
+}
+
+$("mread").onclick = () => loadMem();
+$("mprev").onclick = () => { if (mem) loadMem(Math.max(0, mem.addr - parseInt($("mlen").value, 10))); };
+$("mnext").onclick = () => { if (mem) loadMem(mem.addr + parseInt($("mlen").value, 10)); };
+$("maddr").onkeydown = (e) => { if (e.key === "Enter") loadMem(); };
+$("mfind").onclick = findMem; $("cload").onclick = loadCsrs;
+$("fssrc").onchange = () => { fsPath = "/"; loadFs(); }; $("fsreload").onclick = loadFs; $("fsup").onclick = fsUp;
+$("fsmkdir").onclick = async () => { const n = prompt("directory name"); if (!n) return; try { await api("/api/fs/mkdir?" + fsq(fsPath), { path: fsPath.replace(/\/$/, "") + "/" + n.toUpperCase() }); loadFs(); } catch (e) { say(e.message, true); } };
+$("fsfile").onchange = async () => {
+  const f = $("fsfile").files[0]; if (!f) return; const dest = fsPath.replace(/\/$/, "") + "/" + f.name.toUpperCase();
+  try { const r = await fetch("/api/fs/put?" + fsq(dest), { method: "POST", body: await f.arrayBuffer() }); const j = await r.json(); if (!r.ok) throw new Error(j.error); say(`uploaded ${dest} (${j.blocks} blocks written; reset the 6502 so that fsfat re-reads the disk)`); loadFs(); } catch (e) { say(e.message, true); }
+  $("fsfile").value = "";
+};
+$("dhalt").onclick = async () => { await cpuAct({ action: "halt" }); loadWhere(); };
+$("dresume").onclick = () => cpuAct({ action: "resume" });
+$("dreset").onclick = () => cpuAct({ action: "reset" }); $("drelease").onclick = () => cpuAct({ action: "release" });
+$("dstep").onclick = async () => {
+  const r = await cpuAct({ action: "step", count: parseInt($("dsteps").value, 10) || 1 }); if (!r) return;
+  const el = $("dsteptab"); el.textContent = ""; const t = document.createElement("table"); const b = document.createElement("tbody");
+  for (const c of r.cycles || []) { const tr = document.createElement("tr"); tr.append(td(c.i, "num"), td(hex(c.adr, 4)), td(c.we ? "W" : "R", c.we ? "w" : "r"), td(hex(c.data, 2)), td(c.region), td(c.text || "", "txt")); b.appendChild(tr); }
+  t.appendChild(b); el.appendChild(t); loadWhere();
+};
+$("bpset").onclick = async () => { const a = $("bpaddr").value.trim(); if (!a) return say("enter an address or symbol", true); const r = await cpuAct({ action: "break", addr: a, kind: $("bpkind").value }); if (r) say("breakpoint armed: the CPU halts after the matching cycle"); };
+$("dwhere").onclick = loadWhere; $("dzp").onclick = () => showMemTo($("dmem"), "0x0000"); $("dstack").onclick = () => showMemTo($("dmem"), "0x0100");
+$("consend").onclick = sendConsole; $("coninp").onkeydown = (e) => { if (e.key === "Enter") sendConsole(); }; $("conclear").onclick = () => { $("conout").textContent = ""; };
+
+// Wiring --------------------------------------------------------------------------------------------
+$("preset").onchange = applyPreset;
+$("btnFetch").onclick = () => fetchTrace();
+$("btnArm").onclick = arm;
+$("btnStop").onclick = async () => { try { await api("/api/stop", {}); say("stopped"); refreshStatus(); } catch (e) { say(e.message, true); } };
+$("btnExport").onclick = async () => {
+  const j = await api("/api/export"); const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(j)], { type: "application/json" })); a.download = "bustrace.json"; a.click();
+};
+$("btnOpen").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const f = $("file").files[0]; if (!f) return;
+  try { await api("/api/load", JSON.parse(await f.text())); await refreshStatus(); await fetchTrace(true); } catch (e) { say(e.message, true); }
+};
+document.addEventListener("keydown", (e) => {
+  if (!T || sel == null || e.target.tagName === "INPUT") return;
+  if (e.key === "ArrowDown" && sel < T.records.length - 1) { sel++; render(); renderDetail(); e.preventDefault(); }
+  if (e.key === "ArrowUp" && sel > 0) { sel--; render(); renderDetail(); e.preventDefault(); }
+});
+(async function init() {
+  // #tab=timeline&sel=12 opens that tab with that cycle selected (shareable view)
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (TABS.some(([id]) => id === h.get("tab"))) tab = h.get("tab");
+  const want = h.has("sel") ? parseInt(h.get("sel"), 10) : null;
+  if (h.get("space")) $("mspace").value = h.get("space");
+  if (h.get("addr")) $("maddr").value = h.get("addr");
+  if (h.get("src")) $("fssrc").value = h.get("src");
+  renderTabs(); applyPreset(); render(); showSection(SECTIONS.some(([id]) => id === h.get("sec")) ? h.get("sec") : "trace");
+  try { const i = await api("/api/info"); $("source").textContent = i.live ? "live" : "replay"; } catch (e) { say(e.message, true); }
+  const s = await refreshStatus();
+  if (s && s.count > 0) { await fetchTrace(); if (want != null && T && want < T.records.length) { sel = want; page = Math.floor(sel / PAGE); render(); renderDetail(); } }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,137 @@
+/*
+ * Boot ROM of the GeckOS SoC (gateware/bootrom.py): 256 bytes that the CPU bridge shows as the CPU addresses $FF00-$FFFF (read only; writes go to the BRAM) from every reset until the code
+ * switches the overlay off. The 6502 therefore starts here after a reset, whatever the BRAM holds.
+ *
+ * It looks for a BIOS record in the SPI flash (flash window BIOS_WINDOW, i.e. flash offset BIOS_WINDOW * 64 KB):
+ *
+ *     +0   "GKBI"                      magic
+ *     +4   u16  length of the body     (little endian)
+ *     +6   u16  checksum               16 bit sum of all body bytes
+ *     +8   8 bytes                     the vector page $FFF8-$FFFF of the BIOS (reset vector, ...)
+ *     +16  body                        loaded to $0200 and up (the boot firmware, firmware/boot, links at $0200)
+ *
+ * Found and the checksum is right: the body goes to the BRAM, the vectors to $FFF8, the overlay is switched off and the BIOS is started through its reset vector.
+ * Not found: nothing is touched and the 6502 starts through whatever vector the BRAM holds (the host loads the firmware that way: tools/load6502.py). A wrong checksum hangs here.
+ *
+ * The flash is seen through the physical blocks $F0-$FF; the CPU page 8 ($8000) is mapped to the block $F0 + n for the n-th 4 KB of the record.
+ * The overlay is switched off by writing 0 to ROMCTL; the instruction behind that write is fetched from the BRAM, so a `jmp ($fffc)` was stored there first ($ffe0).
+ *
+ * Build: xa -DBIOS_WINDOW=34 -o bootrom.bin bootrom.a65   (gateware/bootrom.py)
+ */
+
+#ifndef BIOS_WINDOW
+#define BIOS_WINDOW $22
+#endif
+
+FLASHWIN = $ef80		; local registers of the bridge (gateware/local_regs.py)
+ROMCTL   = $ef85
+MMU8     = $eff8		; MMU register of the CPU page 8
+
+SRC      = $00			; zero page - source pointer, destination pointer, length left, expected sum, sum so far, flash block
+DST      = $02
+LEN      = $04
+EXP      = $06
+SUM      = $08
+BLK      = $0a
+
+	* = $ff00
+
+reset	sei
+	cld
+	ldx #$ff
+	txs
+	lda #BIOS_WINDOW
+	sta FLASHWIN
+	lda #$f0
+	sta MMU8
+	ldx #3
+chk	lda $8000,x
+	cmp magic,x
+	bne nobios
+	dex
+	bpl chk
+	jmp found
+nobios	jmp leave
+found	lda $8004
+	sta LEN
+	lda $8005
+	sta LEN+1
+	lda $8006
+	sta EXP
+	lda $8007
+	sta EXP+1
+	lda #$10		; body at $8010
+	sta SRC
+	lda #$80
+	sta SRC+1
+	lda #$00		; to $0200
+	sta DST
+	lda #$02
+	sta DST+1
+	lda #0
+	sta SUM
+	sta SUM+1
+	lda #$f0
+	sta BLK
+	ldy #0
+loop	lda (SRC),y
+	sta (DST),y
+	clc
+	adc SUM
+	sta SUM
+	bcc nocarry
+	inc SUM+1
+nocarry	inc SRC
+	bne srcok
+	inc SRC+1
+	lda SRC+1
+	cmp #$90		; end of the 4 KB block - the next block of the flash
+	bcc srcok
+	lda #$80
+	sta SRC+1
+	inc BLK
+	lda BLK
+	sta MMU8
+srcok	inc DST
+	bne dstok
+	inc DST+1
+dstok	lda LEN
+	bne declo
+	dec LEN+1
+declo	dec LEN
+	lda LEN
+	ora LEN+1
+	bne loop
+	lda SUM			; the checksum
+	cmp EXP
+	bne bad
+	lda SUM+1
+	cmp EXP+1
+	bne bad
+	lda #$f0		; the vectors of the BIOS, $8008-$800f of the record, to $fff8
+	sta MMU8
+	ldx #7
+vec	lda $8008,x
+	sta $fff8,x
+	dex
+	bpl vec
+	jmp leave
+bad	jmp bad			; the record is damaged
+
+magic	.asc "GKBI"
+
+irq	rti			; NMI and IRQ while the overlay is on
+
+/* the last 20 bytes before $ffe0: the write that switches the overlay off is the last instruction before $ffe0 */
+	.dsb $ffcc-*,0
+leave	lda #$6c		; jmp ($fffc) into the BRAM at $ffe0
+	sta $ffe0
+	lda #$fc
+	sta $ffe1
+	lda #$ff
+	sta $ffe2
+	lda #0
+	sta ROMCTL		; at $ffdd, the next instruction is fetched from the BRAM
+
+	.dsb $fffa-*,0
+	.word irq, reset, irq

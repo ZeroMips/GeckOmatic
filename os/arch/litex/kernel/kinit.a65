@@ -1,0 +1,199 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    Copyright (C) 2026 Dirk Eibach, based on arch/csa65/kernel/kinit.a65 by Andre Fachat
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/***************************************************************************
+ *
+ * This file is included in the RESET routine of the kernel, after the
+ * "sei:cld" (see kernel/init.a65). It initializes the hardware: the system
+ * stack, the MMU, the scheduler timer and the IRQ controller, and defines the
+ * macros GETFREQ(), H_ERROR, CHECKTIMER(), SAVEMEM(), RESTOREMEM() and
+ * STARTMEM().
+ *
+ * LiteX CSRs are 32 bits wide and the bridge only forwards whole words
+ * (gateware/csr_window.py): read byte 0 first (one bus read, the other bytes
+ * come from a latch), write bytes 0-2 into a latch and byte 3 last, which
+ * commits the word. The WRITE32 / WRITE8 macros (litex.i65) do that.
+ */
+
+/* The WRITE32 / WRITE8 macros are in litex.i65 (shared with the device drivers). */
+
+/*
+ * init stack pointer for system stack
+ */
+          ldx #<-1
+          txs
+
+/*
+ * init memory configuration: identity map (the registers reset to that, but
+ * the kernel may be restarted by HERROR)
+ */
+	.(
+        ldx #15
+res1    txa
+        sta MMU,x
+        dex
+#if SYSPAGE
+        bne res1
+	lda #SYSPAGE
+	sta MMU
+#else
+	bpl res1
+#endif	/* SYSPAGE */
+	.)
+
+/*
+ * Scheduler tick: LiteX Timer0, periodic with reload. The event (zero, rising
+ * edge) is the scheduler interrupt; its IRQ reaches the CPU through the IRQ
+ * controller (bit 0 = UART, bit 1 = timer0).
+ * We assume that the reset - or the loader - has not started anything else.
+ */
+	WRITE8(TIMER0_EN, 0)			; stop
+	WRITE32(TIMER0_LOAD,   LX_TIMER_RELOAD)
+	WRITE32(TIMER0_RELOAD, LX_TIMER_RELOAD)
+	WRITE8(TIMER0_EV_PENDING, 1)		; clear a stale event
+	WRITE8(TIMER0_EV_ENABLE,  1)		; zero event enabled
+	WRITE8(TIMER0_EN, 1)			; start
+	WRITE8(IRQ_CTRL_MASK, %00000011)	; uart + timer0 can raise IRQB
+
+/*
+ * check zeropage RAM, jump to he_zero if failure
+ */
+#include "kernel/zerotest.a65"
+
+/*
+ * check system RAM up to ROMSTART, jump to he_ram if failure
+ * returns available RAM in 256 byte blocks in AC
+ */
+	.(
+	.zero
+&cnt	.byt 0
+	.text
+#include "kernel/ramtest.a65"
+        cmp #MIN_MEM ; memory size at least needed
+        bcc he_ram
+	sta cnt
+	.)
+
+	jmp endmem
+
+/*
+ * here we enable the memory pages found to be mapped by the MMU:
+ *  - the BRAM blocks below ROMSTART found by the RAM test (blocks 1 to n-1; block 0 is the system page),
+ *  - the main RAM (DDR3) blocks $10 to $10+LX_MAIN_RAM_BLOCKS-1, which are not tested here. They exist only if the
+ *    gateware has them and DDR3 was initialized (LX_MAIN_RAM_BLOCKS = 0 for BRAM only).
+ */
+startmem .(
+	lda cnt
+	lsr
+	lsr
+	lsr
+	lsr
+	sta cnt
+xl      dec cnt
+        ldx cnt
+#if SYSPAGE
+	bmi x1
+        cpx #SYSPAGE
+	beq xl
+#else
+        beq x1
+#endif
+        jsr ENMEM
+        jmp xl
+x1
+#if LX_MAIN_RAM_BLOCKS
+	lda #LX_RAM_FIRST
+	sta cnt
+x2	ldx cnt
+	jsr ENMEM
+	inc cnt
+	lda cnt
+	cmp #LX_RAM_FIRST+LX_MAIN_RAM_BLOCKS
+	bcc x2
+#endif
+#if LX_RAM2_BLOCKS
+	lda #LX_RAM2_FIRST
+	sta cnt
+x3	ldx cnt
+	jsr ENMEM
+	inc cnt
+	lda cnt
+	cmp #LX_RAM2_FIRST+LX_RAM2_BLOCKS
+	bcc x3
+#endif
+	rts
+	.)
+
+#define	STARTMEM()	jsr startmem
+
+/*
+ * The CPU speed flag, 0 = 1 MHz, 128 = 2 MHz: used by devices for delays. The soft core and the W65C02S behind the
+ * bridge are stretched by the bus anyway; report the slow value.
+ */
+#define	GETFREQ()	lda #0
+
+/*
+ * Hardware errors: send '!' over the UART (polled) and return; HERROR then restarts the kernel.
+ */
+herrout	.(
+	lda UART_TXFULL
+	bne herrout
+	WRITE8(UART_RXTX, '!')
+	rts
+	.)
+
+#define	H_ERROR		jsr herrout
+
+/*
+ * Clear the scheduler timer interrupt and return C=1 if it was the timer (kernel/init.a65: bcs timer).
+ * UART_EV_PENDING etc. are write-1-to-clear: the written word is {byte3, byte2, byte1, byte0}, only bit 0 is used.
+ */
+chktimer .(
+	lda TIMER0_EV_PENDING	; byte 0: one bus read of the word
+	lsr			; C = zero event pending
+	bcc ctx
+	WRITE8(TIMER0_EV_PENDING, 1)
+	sec
+ctx	rts
+	.)
+
+#define	CHECKTIMER()	jsr chktimer
+
+/*
+ * MMU systems may map task pages into kernel mem to make copying
+ * easier. This mapping has to be preserved during interrupt.
+ * SAVEMEM() saves the memory configuration, while RESTOREMEM()
+ * restores it, obviously.
+ * These routines are called _after_ "jsr memsys", so this routine
+ * has to preserve this mapping when called from kernel space,
+ * and so must memtask.
+ */
+/*
+ * LiteX port: no-ops. kernel/init.a65 runs SAVEMEM() (2 pushes on the kernel stack) for every interrupt of a thread, but only the timer
+ * path runs RESTOREMEM(); a device interrupt (the UART) leaves through "jmp endirq" without it. Every UART interrupt then leaked 2 bytes
+ * of the kernel stack (SSP fell by 76 bytes per typed character on the Versa), until the stack wrapped and an IRQ was taken for a BRK.
+ * Nothing needs the saved MMU+1/+2: memtask2 reloads all thread pages from envTab on return to a thread.
+ */
+#define SAVEMEM()	nop
+#define RESTOREMEM()	nop
+
+endmem

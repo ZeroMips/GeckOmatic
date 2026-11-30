@@ -1,0 +1,786 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    fsfat block driver, part 2: the PC floppy drive (drive 1 of fsfat = d:), read only.
+    Included by drv_litex.a65 inside its scope when the gateware has the floppy reader (LX_FLOPPY, os/Makefile: CSR floppy_read present).
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/*
+ * The floppy reader of the gateware (gateware/floppy.py, docs/FLOPPY.md) finds a sector by its track/head/sector on the disk (MFM decoding in hardware)
+ * and writes the 512 bytes by DMA into the physical block LX_FLOPPY_BLOCK (outside the memory of the kernel, os/Makefile). Like the RAM disk, the driver maps
+ * that block into the CPU page LX_DISK_PAGE (SETBLK), copies the sector to the buffer of fsfat and restores the mapping (the common code `domap` of drv_litex.a65).
+ *
+ * - LBA -> track/head/sector from the sectors per track and per cylinder of the drive's DPB (filled by boot2dpb from the boot sector); sector 0 is always track 0, head 0, sector 1.
+ * - The motor is switched on at the first access and off after FL_IDLE_MS without one (DLOOP); spin-up waits for two index pulses (FL_SPINUP_MS at most: no index means no disk or no
+ *   power: E_FMEDIA). The head position is tracked by the gateware (`recal` once, then `seek`).
+ * - GETDPB (mounting; fsfat calls it before every file operation, a valid DPB returns at once) finds the data rate by trying 500 kbit/s (HD) and then 250 kbit/s (DD) on sector 1 of track 0.
+ * - Disk change: the drive has no disk change line. After every spin-up the boot sector is read again and a signature of its first 62 bytes (Fletcher sum) compared with the one of
+ *   the mounted disk; if it differs, the access fails with E_RD and the next DLOOP invalidates the DPB and the buffers of the drive (dchanged), so the next command mounts the new disk.
+ *   Disks with identical boot sectors (the same image twice) are not told apart.
+ * - Track cache: a sector that is not in the cache makes the driver read the whole track (read-track mode of the gateware: all sectors of one track/head in the order they pass
+ *   the head, about one to two revolutions) into the three blocks from LX_FLOPPY_BLOCK on; sector n of the track is at block + (n-1)/8, offset ((n-1) mod 8) * 512. The cache holds one track/head
+ *   and a mask of the sectors that arrived; it is dropped when the motor starts or stops and at every mount. Sectors that the track read missed are read singly (four tries) into their slot.
+ * - Read errors: four tries per sector, a recalibration and a new seek before the third.
+ * - Writing is refused (E_FWPROT).
+ *
+ * CSR rules (os/arch/litex/litex.i65): read byte 0 first (one bus read), write bytes 0-2 into a latch and byte 3 last (commits). The read and the write latch are shared by every CSR access, also those of the
+ * interrupt handlers (timer tick, UART, Ethernet): an interrupt between two bytes of one register access destroys the latch (found on the board: the high byte of the millisecond counter read garbage and the
+ * spin-up gave up at once). Every CSR access sequence of this driver of more than one instruction therefore runs with interrupts disabled (php/sei ... plp).
+ */
+
+#ifndef LX_FLOPPY_BLOCK
+#define	LX_FLOPPY_BLOCK	$eb		/* three blocks: a track of 18 sectors */
+#endif
+#define	FL_SPINUP_MS	1500		/* two index pulses within this time, else no disk / no power */
+#define	FL_IDLE_MS	3000		/* motor off after this idle time */
+#define	FL_READ_MS	450		/* the gateware gives up on a sector after this time (two revolutions) */
+#define	FL_TRACK_MS	1000		/* ... on a track after this time (five revolutions) */
+
+#ifdef FLTRACE
+#define	FLT(c)	pha :\
+	txa :\
+	pha :\
+	tya :\
+	pha :\
+	lda #c :\
+	jsr SEROUT :\
+	pla :\
+	tay :\
+	pla :\
+	tax :\
+	pla
+#else
+#define	FLT(c)
+#endif
+
+	.data
+fl_motor	.byt 0		; 1 = motor on
+fl_hd		.byt 1		; 1 = 500 kbit/s (1.44 MB), 0 = 250 kbit/s (720 KB)
+fl_known	.byt 0		; 1 = a disk is mounted (fl_sig is its boot sector signature)
+fl_changed	.byt 0		; 1 = a changed disk was found: DLOOP invalidates the drive
+fl_sig		.word 0
+fl_last		.word 0		; floppy_ms at the last access
+fl_t0		.word 0		; floppy_ms at the start of a wait
+fl_idx		.byt 0		; index count at the start of the spin-up
+fl_lba		.word 0
+fl_trk		.byt 0
+fl_head		.byt 0
+fl_sec		.byt 0
+fl_try		.byt 0
+fl_sum1		.byt 0
+fl_sum2		.byt 0
+fl_slot		.byt 0		; sector slot (sector - 1) of the access
+fl_cvalid	.byt 0		; 1 = the track cache holds track fl_ctrk, head fl_chead
+fl_ctrk		.byt 0
+fl_chead	.byt 0
+fl_mask		.byt 0,0,0,0	; sectors of the cached track that are in the cache (bit n-1 = sector n)
+	.text
+
+/* ---- the CSRs ---- */
+
+fl_init		.(		; DINIT: motor off, nothing mounted
+	lda #0
+	sta fl_motor
+	sta fl_known
+	sta fl_changed
+	jsr fl_cinval
+	lda #1
+	sta fl_hd
+	jmp fl_setdrive
+	.)
+
+fl_setdrive	.(		; floppy_drive = motor | side<<1 | hd<<2
+	lda fl_head
+	asl
+	ora fl_motor
+	ldx fl_hd
+	beq dd
+	ora #4
+dd	php
+	sei
+	sta FLOPPY_DRIVE
+	sta FLOPPY_DRIVE+3
+	plp
+	rts
+	.)
+
+fl_readms	.(		; A/X = floppy_ms (lo/hi), both bytes of one read
+	php
+	sei
+	lda FLOPPY_MS
+	ldx FLOPPY_MS+1
+	plp
+	rts
+	.)
+
+fl_t0start	.(		; fl_t0 = floppy_ms
+	jsr fl_readms
+	sta fl_t0
+	stx fl_t0+1
+	rts
+	.)
+
+fl_elapsed	.(		; A/X = floppy_ms - fl_t0 (lo/hi)
+	jsr fl_readms
+	sec
+	sbc fl_t0
+	pha
+	txa
+	sbc fl_t0+1
+	tax
+	pla
+	rts
+	.)
+
+fl_touch	.(		; fl_last = floppy_ms
+	jsr fl_readms
+	sta fl_last
+	stx fl_last+1
+	rts
+	.)
+
+fl_wait_step	.(		; wait until the stepper is idle (at most 4 s); C=1 on a timeout
+	jsr fl_t0start
+w	jsr YIELD
+	lda FLOPPY_STEPSTATUS
+	and #1
+	beq ok
+	jsr fl_elapsed
+	cpx #>4000
+	bcc w
+	bne to
+	cmp #<4000
+	bcc w
+to	sec
+	rts
+ok	clc
+	rts
+	.)
+
+fl_recal	.(		; step out to track 0
+	FLT('c')
+	php
+	sei
+	WRITE8(FLOPPY_RECAL, 1)
+	plp
+	jmp fl_wait_step
+	.)
+
+fl_getpos	.(		; A = the track the stepper is on (both bytes of one read)
+	php
+	sei
+	lda FLOPPY_STEPSTATUS
+	lda FLOPPY_STEPSTATUS+1
+	plp
+	rts
+	.)
+
+fl_seek		.(		; head to track fl_trk (recalibrate first if the position is unknown); C=1 on an error
+	lda FLOPPY_STEPSTATUS
+	and #2			; position valid?
+	bne valid
+	jsr fl_recal
+	bcs err
+valid	jsr fl_getpos		; the current track
+	cmp fl_trk
+	beq ok
+	lda fl_trk
+	php
+	sei
+	sta FLOPPY_SEEK
+	sta FLOPPY_SEEK+3
+	plp
+	jsr fl_wait_step
+	bcs err
+	jsr fl_getpos
+	cmp fl_trk
+	bne err
+ok	clc
+	rts
+err	sec
+	rts
+	.)
+
+fl_setslot	.(		; fl_slot = fl_sec - 1
+	lda fl_sec
+	sec
+	sbc #1
+	sta fl_slot
+	rts
+	.)
+
+fl_testbit	.(		; Z=0 if the sector fl_slot of the cached track is in the cache
+	lda fl_slot
+	lsr
+	lsr
+	lsr
+	tax
+	lda fl_slot
+	and #7
+	tay
+	lda bits,y
+	and fl_mask,x
+	rts
+bits	.byt 1,2,4,8,16,32,64,128
+	.)
+
+fl_setbit	.(		; the sector fl_slot is in the cache
+	lda fl_slot
+	lsr
+	lsr
+	lsr
+	tax
+	lda fl_slot
+	and #7
+	tay
+	lda bits,y
+	ora fl_mask,x
+	sta fl_mask,x
+	rts
+bits	.byt 1,2,4,8,16,32,64,128
+	.)
+
+fl_cinval	.(		; drop the cache
+	lda #0
+	sta fl_cvalid
+	sta fl_mask
+	sta fl_mask+1
+	sta fl_mask+2
+	rts
+	.)
+
+fl_readsec	.(		; read fl_trk/fl_head/fl_sec into its slot of the cache blocks; C=1 if it failed
+	FLT('r')
+	jsr fl_setslot
+	lda fl_slot
+	lsr
+	lsr
+	lsr
+	clc
+	adc #LX_FLOPPY_BLOCK
+	tax			; block
+	lda fl_slot
+	and #7
+	tay			; slot in the block
+	php			; (the CSR latches: no interrupt between the bytes of a register)
+	sei
+	lda fl_trk
+	sta FLOPPY_TARGET
+	lda fl_head
+	sta FLOPPY_TARGET+1
+	lda fl_sec
+	sta FLOPPY_TARGET+2
+	sta FLOPPY_TARGET+3	; commits
+	plp
+	php
+	sei
+	stx FLOPPY_DMA
+	sty FLOPPY_DMA+1
+	sty FLOPPY_DMA+3
+	plp
+	php
+	sei
+	lda #<FL_READ_MS
+	sta FLOPPY_TIMEOUT
+	lda #>FL_READ_MS
+	sta FLOPPY_TIMEOUT+1
+	sta FLOPPY_TIMEOUT+3
+	plp
+	php
+	sei
+	lda #1
+	sta FLOPPY_READ
+	sta FLOPPY_READ+3
+	plp
+w	jsr YIELD
+	lda FLOPPY_STATUS
+	and #3			; busy, done
+	cmp #2			; done and not busy
+	bne w
+	lda FLOPPY_STATUS
+	and #4			; data_ok
+	beq fail
+	FLT('o')
+	clc
+	rts
+fail	FLT('f')
+	sec
+	rts
+	.)
+
+fl_readtrack	.(		; read the whole track fl_trk/fl_head into the cache blocks; fl_mask = the sectors that arrived
+	FLT('T')
+	php
+	sei
+	lda fl_trk
+	sta FLOPPY_TARGET
+	lda fl_head
+	sta FLOPPY_TARGET+1
+	lda #1
+	sta FLOPPY_TARGET+2
+	sta FLOPPY_TARGET+3
+	plp
+	php
+	sei
+	lda #LX_FLOPPY_BLOCK
+	sta FLOPPY_DMA
+	lda #0
+	sta FLOPPY_DMA+1
+	sta FLOPPY_DMA+3
+	plp
+	php
+	sei
+	lda dpb+D_SLEN+D_SPT	; sectors per track
+	sta FLOPPY_NSEC
+	sta FLOPPY_NSEC+3
+	plp
+	php
+	sei
+	lda #<FL_TRACK_MS
+	sta FLOPPY_TIMEOUT
+	lda #>FL_TRACK_MS
+	sta FLOPPY_TIMEOUT+1
+	sta FLOPPY_TIMEOUT+3
+	plp
+	php
+	sei
+	lda #2
+	sta FLOPPY_READ
+	sta FLOPPY_READ+3
+	plp
+w	jsr YIELD
+	lda FLOPPY_STATUS
+	and #3			; busy, done
+	cmp #2
+	bne w
+	php
+	sei
+	lda FLOPPY_TRACKMASK
+	sta fl_mask
+	lda FLOPPY_TRACKMASK+1
+	sta fl_mask+1
+	lda FLOPPY_TRACKMASK+2
+	sta fl_mask+2
+	plp
+	rts
+	.)
+
+/* ---- motor ---- */
+
+#ifdef FLTRACE
+fl_dump	.(		; elapsed hi lo, index diff, ms hi lo, t0 hi lo in hex
+	jsr fl_elapsed
+	pha
+	txa
+	jsr HEXOUT
+	pla
+	jsr HEXOUT
+	lda FLOPPY_INDEX_COUNT
+	sec
+	sbc fl_idx
+	jsr HEXOUT
+	lda FLOPPY_MS+1
+	jsr HEXOUT
+	lda FLOPPY_MS
+	jsr HEXOUT
+	lda fl_t0+1
+	jsr HEXOUT
+	lda fl_t0
+	jsr HEXOUT
+	rts
+	.)
+#endif
+
+fl_motor_on	.(		; C=0: running (X=1 if it was started now), C=1: no index pulses
+	lda fl_motor
+	bne running
+	FLT('m')
+	jsr fl_cinval
+	lda #1
+	sta fl_motor
+	jsr fl_setdrive
+	lda FLOPPY_INDEX_COUNT
+	sta fl_idx
+	jsr fl_t0start
+w	jsr YIELD
+	lda FLOPPY_INDEX_COUNT
+	sec
+	sbc fl_idx
+	cmp #2
+	bcs spun
+	jsr fl_elapsed
+	cpx #>FL_SPINUP_MS
+	bcc w
+	bne to
+	cmp #<FL_SPINUP_MS
+	bcc w
+to	FLT('t')
+#ifdef FLTRACE
+	jsr fl_dump
+#endif
+	lda #0			; no disk or no power: stop again
+	sta fl_motor
+	jsr fl_setdrive
+	sec
+	rts
+spun	FLT('s')
+	ldx #1
+	clc
+	rts
+running	ldx #0
+	clc
+	rts
+	.)
+
+/* ---- boot sector signature ---- */
+
+fl_sigread	.(		; Fletcher sum of the bytes 3..$3d of the sector in the block LX_FLOPPY_BLOCK -> fl_sig; C=1 if the block cannot be mapped
+	lda MMU+LX_DISK_PAGE
+	sta oldblk
+	ldy #LX_DISK_PAGE
+	lda #LX_FLOPPY_BLOCK
+	jsr SETBLK
+	bcs err
+	lda #0
+	sta fl_sum1
+	sta fl_sum2
+	ldy #3
+l	lda LX_DISK_PAGE<<12,y
+	clc
+	adc fl_sum1
+	sta fl_sum1
+	clc
+	adc fl_sum2
+	sta fl_sum2
+	iny
+	cpy #$3e
+	bne l
+	ldy #LX_DISK_PAGE
+	lda oldblk
+	jsr SETBLK
+	clc
+	rts
+err	sec
+	rts
+	.)
+
+fl_sigcheck	.(		; C=1 if the disk in the drive is not the mounted one or unreadable; fl_trk/fl_head/fl_sec are preserved
+	lda fl_trk
+	pha
+	lda fl_head
+	pha
+	lda fl_sec
+	pha
+	lda #0
+	sta fl_trk
+	sta fl_head
+	lda #1
+	sta fl_sec
+	jsr fl_setdrive
+	jsr fl_seek
+	bcs bad
+	jsr fl_readsec
+	bcs bad
+	jsr fl_sigread
+	bcs bad
+	lda fl_sum1
+	cmp fl_sig
+	bne bad
+	lda fl_sum2
+	cmp fl_sig+1
+	bne bad
+	pla
+	sta fl_sec
+	pla
+	sta fl_head
+	pla
+	sta fl_trk
+	clc
+	rts
+bad	pla
+	sta fl_sec
+	pla
+	sta fl_head
+	pla
+	sta fl_trk
+	sec
+	rts
+	.)
+
+/* ---- one sector ---- */
+
+fl_chs		.(		; fl_lba -> fl_trk, fl_head, fl_sec using the geometry of drive 1's DPB; C=1 if it is not known yet
+	lda fl_lba
+	ora fl_lba+1
+	bne notboot
+	sta fl_trk		; sector 0 = the boot sector: track 0, head 0, sector 1
+	sta fl_head
+	lda #1
+	sta fl_sec
+	clc
+	rts
+notboot	lda dpb+D_SLEN+D_SPTS
+	ora dpb+D_SLEN+D_SPTS+1
+	beq err			; geometry not known
+	lda #0
+	sta fl_trk
+cyl	lda fl_lba+1
+	cmp dpb+D_SLEN+D_SPTS+1
+	bcc side
+	bne sub
+	lda fl_lba
+	cmp dpb+D_SLEN+D_SPTS
+	bcc side
+sub	lda fl_lba
+	sec
+	sbc dpb+D_SLEN+D_SPTS
+	sta fl_lba
+	lda fl_lba+1
+	sbc dpb+D_SLEN+D_SPTS+1
+	sta fl_lba+1
+	inc fl_trk
+	bne cyl
+	beq err
+side	lda #0
+	sta fl_head
+	lda fl_lba+1
+	bne head1
+	lda fl_lba
+	cmp dpb+D_SLEN+D_SPT
+	bcc sector
+head1	lda fl_lba
+	sec
+	sbc dpb+D_SLEN+D_SPT
+	sta fl_lba
+	inc fl_head
+sector	lda fl_lba
+	clc
+	adc #1
+	sta fl_sec
+	clc
+	rts
+err	sec
+	rts
+	.)
+
+fl_access	.(		; make the sector fl_trk/fl_head/fl_sec available in the cache blocks (motor, disk change check, seek, track read, tries); C=1 on an error
+	jsr fl_setslot
+	lda fl_cvalid		; in the cache?
+	beq miss
+	lda fl_ctrk
+	cmp fl_trk
+	bne miss
+	lda fl_chead
+	cmp fl_head
+	bne miss
+	jsr fl_testbit
+	beq miss
+	jmp ok
+miss	jsr fl_motor_on
+	bcs nodisk
+	cpx #1			; just started: is it still the mounted disk?
+	bne running
+	lda fl_known
+	beq running
+	jsr fl_sigcheck
+	bcc running
+	lda #1			; another disk: DLOOP invalidates the drive, this access fails
+	sta fl_changed
+	jmp err
+running	jsr fl_setslot
+	jsr fl_setdrive		; side
+	jsr fl_seek
+	bcs err
+	lda fl_cvalid		; the cache is of another track: read the whole track
+	beq newtrk
+	lda fl_ctrk
+	cmp fl_trk
+	bne newtrk
+	lda fl_chead
+	cmp fl_head
+	beq sectors
+newtrk	jsr fl_cinval
+	lda fl_trk
+	sta fl_ctrk
+	lda fl_head
+	sta fl_chead
+	lda #1
+	sta fl_cvalid
+	jsr fl_readtrack
+	jsr fl_testbit
+	bne ok
+sectors	lda #4			; the sector is still missing: read it alone
+	sta fl_try
+try	jsr fl_readsec
+	bcc got
+	dec fl_try
+	beq err
+	lda fl_try
+	cmp #2
+	bne try
+	jsr fl_recal		; two failures: find track 0 again
+	jsr fl_seek
+	jmp try
+got	jsr fl_setbit
+ok	jsr fl_touch
+	clc
+	rts
+nodisk	jsr fl_touch
+err	sec
+	rts
+	.)
+
+/* RWSEC for drive 1: zei = the RW parameter block, zeid = the buffer of fsfat, dir = 0 read / 1 write */
+flop	.(
+	lda dir
+	bne wprot
+	ldy #RW_SECTOR+2		; LBA: 16 bits only
+	lda (zei),y
+	iny
+	ora (zei),y
+	bne rderr
+	ldy #RW_SECTOR
+	lda (zei),y
+	sta fl_lba
+	iny
+	lda (zei),y
+	sta fl_lba+1
+	jsr fl_chs
+	bcs rderr
+	jsr fl_access
+	bcs rderr
+	jsr fl_setslot		; the sector is in its slot of the cache blocks: copy it like a sector of the RAM disk
+	lda fl_slot
+	lsr
+	lsr
+	lsr
+	clc
+	adc #LX_FLOPPY_BLOCK
+	sta blk
+	lda fl_slot
+	and #7
+	asl
+	clc
+	adc #LX_DISK_PAGE<<4
+	sta zeiw+1
+	lda #0
+	sta zeiw
+	jmp domap
+wprot	lda #E_FWPROT
+	sec
+	rts
+rderr	lda #E_RD
+	sec
+	rts
+	.)
+
+/* GETDPB for drive 1 (X = 1, dzei = its DPB): find the data rate, read the boot sector, fill the DPB */
+fl_getdpb	.(
+	ldy #D_ST		; fsfat calls GETDPB before every file operation: a valid DPB (D_ST = DS_OK = 0) needs no mounting
+	lda (dzei),y
+	bne mount
+	clc
+	rts
+mount	FLT('g')
+	jsr fl_cinval
+	lda #0
+	sta fl_known
+	lda #1
+	sta fl_hd
+	jsr fl_motor_on
+	bcs nodisk
+	lda #0
+	sta fl_trk
+	sta fl_head
+	lda #1
+	sta fl_sec
+	jsr fl_setdrive
+	jsr fl_recal
+	jsr fl_seek
+	jsr fl_readsec		; 500 kbit/s?
+	bcc rate
+	lda #0			; else 250 kbit/s
+	sta fl_hd
+	jsr fl_setdrive
+	jsr fl_readsec
+	bcs nodisk
+rate	jsr fl_sigread
+	bcs nodisk
+	lda fl_sum1
+	sta fl_sig
+	lda fl_sum2
+	sta fl_sig+1
+	lda #1
+	sta fl_known
+	jsr fl_touch
+	jsr boot2dpb
+	bcs err
+	ldy #D_ST
+	lda #DS_OK
+	sta (dzei),y
+	ldy #D_BFLAG
+	lda #0			; 0 -> 12 bit FAT
+	sta (dzei),y
+	clc
+	rts
+nodisk	FLT('n')
+	jsr fl_touch
+	lda #E_FMEDIA
+err	sec
+	rts
+	.)
+
+/* DLOOP: a changed disk -> invalidate the drive; motor off after FL_IDLE_MS; A = 1 while the motor runs (fsfat keeps polling) */
+fl_dloop	.(
+	lda fl_changed
+	beq motor
+	lda #0
+	sta fl_changed
+	sta fl_known
+	jsr fl_cinval
+	ldx #1
+	jsr INVDPB
+	ldx #1
+	jsr dchanged
+motor	lda fl_motor
+	beq done
+	jsr fl_readms
+	sec
+	sbc fl_last
+	pha
+	txa
+	sbc fl_last+1
+	tax
+	pla
+	cpx #>FL_IDLE_MS
+	bcc on
+	bne off
+	cmp #<FL_IDLE_MS
+	bcc on
+off	jsr fl_cinval
+	lda #0
+	sta fl_motor
+	jsr fl_setdrive
+	lda #0
+	rts
+on	lda #1
+done	rts
+	.)
