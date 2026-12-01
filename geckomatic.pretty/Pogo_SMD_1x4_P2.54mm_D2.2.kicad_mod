@@ -1,0 +1,150 @@
+(footprint "Pogo_SMD_1x4_P2.54mm_D2.2"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "Four SMD pads for spring-loaded pogo pins (ZY YZ017...R-03 type, flange D2.0 x 0.5, free height 8.5 mm above the board) contacting the i9 module JTAG holes (TCK,TMS,TDI,TDO), 2.54 mm pitch, pad 4 = TDO at origin")
+	(property "Reference" "REF**"
+		(at 3.81 2.6 0)
+		(layer "F.SilkS")
+		(uuid "b5f216c4-f2ef-4d7d-9fdc-0f417ade1dde")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "Pogo_SMD_1x4_P2.54mm_D2.2"
+		(at 3.81 -3.8 0)
+		(layer "F.Fab")
+		(uuid "0fd23fb3-fb0c-4de7-9942-b362cea486e8")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "12949d70-464a-4351-a3c7-690374d2c7b5")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "07e3ff5a-a9bc-4b5e-b7c1-082159ce1698")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr smd)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_rect
+		(start -1.6 -1.6)
+		(end 9.22 1.6)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "d1e6dea8-df5a-45e5-8817-ff6fa93316fc")
+	)
+	(fp_text user "TDO"
+		(at 0 -2.5 0)
+		(layer "F.SilkS")
+		(uuid "05c243c2-098b-435c-876d-79f99e9b4508")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(fp_text user "TDI"
+		(at 2.54 -2.5 0)
+		(layer "F.SilkS")
+		(uuid "7981cc1d-7d01-491d-af22-71b936cf5df2")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(fp_text user "TMS"
+		(at 5.08 -2.5 0)
+		(layer "F.SilkS")
+		(uuid "94948bce-b1fb-47f5-947e-79a0df41db9b")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(fp_text user "TCK"
+		(at 7.62 -2.5 0)
+		(layer "F.SilkS")
+		(uuid "12f39ff1-2eb3-4dea-beca-89a6a660ec1c")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(fp_text user "pin free height 8.5 mm"
+		(at 3.81 0 0)
+		(layer "F.Fab")
+		(uuid "44782d15-aabc-40ec-b5e1-2f081aa5ed43")
+		(effects
+			(font
+				(size 0.5 0.5)
+				(thickness 0.08)
+			)
+		)
+	)
+	(pad "1" smd circle
+		(at 7.62 0)
+		(size 2.2 2.2)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(solder_paste_margin_ratio -0.15)
+		(uuid "8fbfa8db-2467-4f25-a6bf-5669b8b81a97")
+	)
+	(pad "2" smd circle
+		(at 5.08 0)
+		(size 2.2 2.2)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(solder_paste_margin_ratio -0.15)
+		(uuid "c481b5e7-02b7-4b6a-9666-f7b18e4d87b6")
+	)
+	(pad "3" smd circle
+		(at 2.54 0)
+		(size 2.2 2.2)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(solder_paste_margin_ratio -0.15)
+		(uuid "bbb75471-998d-4305-b6e3-5b8833870820")
+	)
+	(pad "4" smd circle
+		(at 0 0)
+		(size 2.2 2.2)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(solder_paste_margin_ratio -0.15)
+		(uuid "358de9c3-2cae-4223-8436-07ab466f370d")
+	)
+	(embedded_fonts no)
+)
