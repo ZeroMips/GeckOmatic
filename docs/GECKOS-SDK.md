@@ -62,7 +62,7 @@ and *zero* (the zero page). The only import is **`LIB6502`**, the base address o
 **Standard streams.** Three streams are open at the start: `STDIN` = `$fd`, `STDOUT` = `$fe`, `STDERR` = `$ff` (file numbers). The console is the UART. All open files
 are closed and all memory allocated through lib6502 is freed when the task ends.
 
-**Address space of a task.** The 6502 sees 64 KB: sixteen 4 KB pages that the MMU maps to physical blocks. The loader places the segments in the task's pages; link-time addresses (text at `0x1000`, see
+**Address space of a task** (details, measured on the board: `docs/GECKOS-MEMORY.md`). The 6502 sees 64 KB: sixteen 4 KB pages that the MMU maps to physical blocks. The loader places the segments in the task's pages; link-time addresses (text at `0x1000`, see
 `sdk/gk.ld`) are only a frame of reference for the relocation tables. Nothing may depend on an absolute address of the program. Hardware (CSRs at `$E800-$EFFF`) is not reachable from a user task
 (see Limits). The machine stack of the 6502 is one 256-byte page; C data and deep call chains belong on the soft stack (below).
 
@@ -217,7 +217,7 @@ lib6502 returns these as the (negative) value in `A` with the carry set; the C w
 
 - **Size:** a bare program is about 0.5 KB (assembly) to 1.7 KB (C, no libc output); `printf` brings it to 9 KB. The loader reads byte by byte through the file system task, so load time counts (simulation: 5 s/KB; not measured on hardware).
 - **Zero page:** 32 bytes for the llvm-mos registers (used bytes only), so a C program leaves the rest of the zero page to the system.
-- **Program size:** the loader takes one block for text, data, bss and soft stack together, and a task's user map is `$0000-$BFFF` (twelve 4 KB blocks, the first holds the zero page and the machine stack): **at most about 44 KB** (11 blocks) in total. A bigger program does not start: `OUT OF MEMORY` (`E_NOMEM`, -4) at once. `ged` is 17 KB of code plus its 22000 byte buffer and 4 KB of other data.
+- **Program size:** one task has twelve 4 KB blocks (`$0000-$BFFF`); the program (text + data + bss + soft stack) is one heap block and starts at `$1008` unless it is under 2.6 KB, so it can be **at most 45 048 bytes** (measured: 45 000 loads, 45 100 is refused at once with `OUT OF MEMORY`, `E_NOMEM` -4). Everything the program allocates at run time comes out of the same memory. Full layout: `docs/GECKOS-MEMORY.md`. `ged` is 17 KB of code plus its 22000 byte buffer and 4 KB of other data.
 - **Copying programs into the running RAM disk on the board** (`gk.py fs --src ram put prog.o65 /PROG` with the CPU halted): fsfat caches the FAT, so afterwards **resume and restart the kernel** with `gk.py cpu reboot --no-bootrom` (not the boot ROM: that reloads the disk from the flash). Without the restart a program longer than one cluster is read truncated and exits with the code 4 (`04 UNKNOWN`), which looks like a C runtime problem and is not (found 2026-12-01).
 - **Stack:** 1 KB soft stack by default for C data; the machine stack is one 256-byte page (return addresses, interrupts), keep call depth small. Large local arrays belong in static storage (bss) or the soft stack with `__gk_stack_size` raised.
 - **No heap in C.** The libc `malloc` is not wired up. lib6502 offers `malloc`/`mfree`/`realloc` (Appendix A, memory freed at exit) but they are not wrapped in `gk.h` **[not verified]**.

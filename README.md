@@ -81,6 +81,7 @@ The boards, the host tools and the bring-up order are in [docs/HARDWARE.md](docs
 | [docs/DESIGN.md](docs/DESIGN.md), [docs/PLAN.md](docs/PLAN.md) | the design decisions and the first port plan |
 | [docs/HARDWARE.md](docs/HARDWARE.md), [docs/COLORLIGHT-I9.md](docs/COLORLIGHT-I9.md) | bring-up checklists and results for the Versa and the i9 |
 | [docs/GECKOS-DEV.md](docs/GECKOS-DEV.md), [docs/GECKOS-SDK.md](docs/GECKOS-SDK.md) | writing and running GeckOS programs; the SDK manual |
+| [docs/GECKOS-MEMORY.md](docs/GECKOS-MEMORY.md) | the memory layout of a GeckOS task: physical map, block allocator, address map, first block, heap, program size limit (checked on the board) |
 | [docs/NETWORKING.md](docs/NETWORKING.md), [docs/PLAN-udp-video.md](docs/PLAN-udp-video.md) | Ethernet, the GeckOS IP stack, the UDP video stream and its packet format |
 | [docs/FLOPPY.md](docs/FLOPPY.md) | the floppy drive: Pmod pins, decoder, host tool, test disk, status |
 | [docs/BIOS-on-6502.md](docs/BIOS-on-6502.md), [docs/measurements.md](docs/measurements.md) | boot firmware, area and timing numbers |
