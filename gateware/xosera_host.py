@@ -44,6 +44,9 @@ class XoseraHost(LiteXModule):
         self.din  = Signal(8)
         self.dout = Signal(8)
         self.ack  = Signal()
+        # Pixel domain: Xosera is out of reset and takes bus cycles. A request that arrives earlier waits (the CPU stalls in the device port): a register write during the power-up reset
+        # (gateware/xosera.py) would be lost, and a fast CPU bridge reaches the first access well within it.
+        self.ready = Signal(reset=1)
 
         # Xosera side (pixel clock domain).
         self.bus_cs_n    = Signal(reset=1)
@@ -101,7 +104,7 @@ class XoseraHost(LiteXModule):
         pfsm = ClockDomainsRenamer(cd_pix)(pfsm)
         self.submodules.pfsm = pfsm
         pfsm.act("IDLE",
-            If(req_s != req_prev,
+            If((req_s != req_prev) & self.ready,
                 NextValue(req_prev, req_s),
                 NextValue(self.bus_rd_nwr,  ~c_we),
                 NextValue(self.bus_reg_num, c_adr[1:5]),

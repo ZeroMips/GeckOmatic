@@ -52,7 +52,10 @@ class Xosera(LiteXModule):
         sync_pix = getattr(self.sync, cd_pix)
         sync_pix += If(por != 31, por.eq(por + 1))
         reset = Signal()
-        self.comb += reset.eq(ResetSignal(cd_pix) | (por != 31))
+        self.comb += [
+            reset.eq(ResetSignal(cd_pix) | (por != 31)),
+            host.ready.eq(~reset),      # no bus cycle while Xosera is in reset (the host holds the request)
+        ]
 
         intr_pix = Signal()
         self.specials += Instance("xosera_main",

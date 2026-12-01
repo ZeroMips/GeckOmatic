@@ -29,7 +29,7 @@ Everything below is about these 4 KB blocks. A *page* in kernel and library code
 | `$EE-$EF` | | Ethernet MAC SRAM | [src] `os/Makefile` |
 | `$F0-$FF` | `$F0000-$FFFFF` | SPI flash window (read only) | [src] `litex.i65` |
 
-The SDRAM is 8 MB; the 8-bit block numbers reach only its first 1 MB. **[src]** BRAM is faster than SDRAM for the soft 6502 (about 7 against 14 system clocks per bus cycle, `docs/GECKOS-SDK.md`).
+The SDRAM is 8 MB; the 8-bit block numbers reach only its first 1 MB. **[src]** BRAM is much faster than SDRAM for the soft 6502 (3 against about 15 system clocks per bus cycle since the BRAM fast path, 7 against 14 before; `docs/measurements.md`).
 
 ## 3 The block allocator
 

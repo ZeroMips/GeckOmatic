@@ -202,6 +202,129 @@ class TestCPUBridge(unittest.TestCase):
         make(test)
 
 
+def cycle_timed(dut, adr, we=0, dout=0):
+    """Like `cycle`, but also returns the number of clocks the access needed (0 = `done` in the clock in which `req` rose)."""
+    yield dut.adr.eq(adr)
+    yield dut.we.eq(we)
+    yield dut.dout.eq(dout)
+    yield dut.req.eq(1)
+    yield
+    n = 0
+    while not (yield dut.done):
+        yield
+        n += 1
+        assert n < 200, "no done"
+    data = (yield dut.din)
+    yield dut.req.eq(0)
+    yield
+    return data, n
+
+
+class TestBramFastPath(unittest.TestCase):
+    """The BRAM fast path (second BRAM port): same results as the Wishbone path, no bus access, 1 or 2 clocks per cycle."""
+    def make(self, test, wait=0, bootrom=None, init=None):
+        bram = Memory(32, 1 << 14, init=init)
+        port = bram.get_port(write_capable=True, we_granularity=8)
+        dut = CPUBridge(csr_base=CSR_BASE, bram_base=BRAM_BASE, ram_base=RAM_BASE, flash_base=FLASH_BASE, bootrom=bootrom, bram_port=port)
+        dut.specials += bram
+        mem, log = {}, []
+        def local_model():
+            while True:
+                yield dut.local_dout.eq(0)
+                yield
+        run_simulation(dut, [test(dut, bram, mem, log), wb_slave(dut, mem, log, wait), passive(local_model)()])
+        return bram, mem, log
+
+    def test_write_read_all_lanes_no_bus_access(self):
+        def test(dut, bram, mem, log):
+            for i in range(8):
+                yield from cycle(dut, 0x0120 + i, 1, 0x10 + i)
+            for i in range(8):
+                self.assertEqual((yield from cycle(dut, 0x0120 + i)), 0x10 + i)
+            self.assertEqual((yield bram[0x48]), 0x13121110)      # little endian words: byte 0 is bits 7:0
+            self.assertEqual((yield bram[0x49]), 0x17161514)
+        bram, mem, log = self.make(test)
+        self.assertEqual(log, [])                                  # nothing went over the SoC bus
+
+    def test_write_takes_one_clock_read_takes_two(self):
+        def test(dut, bram, mem, log):
+            _, nw = yield from cycle_timed(dut, 0x0200, 1, 0x5A)
+            d, nr = yield from cycle_timed(dut, 0x0200)
+            self.assertEqual((nw, nr, d), (0, 1, 0x5A))          # write: done in the clock of req; read: the next one
+        self.make(test)
+
+    def test_back_to_back_accesses(self):
+        def test(dut, bram, mem, log):
+            for i in range(32):
+                yield from cycle(dut, 0x0300 + i, 1, (i * 7) & 0xFF)
+                self.assertEqual((yield from cycle(dut, 0x0300 + i)), (i * 7) & 0xFF)
+        self.make(test)
+
+    def test_mmu_remap_of_bram_blocks(self):
+        def test(dut, bram, mem, log):
+            yield from cycle(dut, 0xEFF3, 1, 0x05)                 # MMU[3] = $05: CPU $3000-$3FFF -> BRAM block 5
+            yield from cycle(dut, 0x3ABC, 1, 0x77)
+            self.assertEqual((yield bram[(0x5ABC) >> 2]), 0x77 << (8 * (0x5ABC & 3)))
+            yield from cycle(dut, 0xEFF3, 1, 0x03)                 # back to the identity map
+            self.assertEqual((yield from cycle(dut, 0x3ABC)), 0)    # block 3 itself is untouched
+            yield from cycle(dut, 0xEFF3, 1, 0x05)
+            self.assertEqual((yield from cycle(dut, 0x3ABC)), 0x77)
+        self.make(test)
+
+    def test_main_ram_and_flash_still_use_the_bus(self):
+        def test(dut, bram, mem, log):
+            yield from cycle(dut, 0xEFF4, 1, 0x42)                 # block $42: main RAM
+            yield from cycle(dut, 0x4123, 1, 0x99)
+            self.assertEqual((yield from cycle(dut, 0x4123)), 0x99)
+            yield from cycle(dut, 0x0010, 1, 0x11)                 # and BRAM in between
+            self.assertEqual((yield from cycle(dut, 0x0010)), 0x11)
+        bram, mem, log = self.make(test)
+        self.assertEqual([x[0] for x in log], ["w", "r"])           # the two main RAM accesses, nothing for the BRAM ones
+        self.assertEqual(log[0][1], (RAM_BASE + 0x42123 - 0x10000) >> 2)
+
+    def test_io_window_never_hits_the_bram(self):
+        def test(dut, bram, mem, log):
+            yield from cycle(dut, 0xEF80 + 5, 1, 0x33)             # local register
+            yield from cycle(dut, 0xE800 + 0x80, 0)                # a CSR slot: through the Wishbone CSR window
+            for a in (0x2005, 0x25, 0x1000):
+                self.assertEqual((yield bram[a >> 2]), 0)
+        self.make(test)
+
+    def test_boot_rom_overlay_reads_are_not_taken_by_the_fast_path(self):
+        rom = [0xA0 + (i & 0xF) for i in range(256)]
+        def test(dut, bram, mem, log):
+            yield dut.rom_enable.eq(1)
+            yield dut.rst.eq(1)
+            yield
+            yield dut.rst.eq(0)
+            yield
+            self.assertEqual((yield from cycle(dut, 0xFF05)), 0xA5)       # the ROM, not the BRAM
+            yield from cycle(dut, 0xFF05, 1, 0x3C)                        # writes still go to the BRAM
+            self.assertEqual((yield bram[0xFF05 >> 2]), 0x3C << (8 * (0xFF05 & 3)))
+            self.assertEqual((yield from cycle(dut, 0xFF05)), 0xA5)       # still the ROM
+        self.make(test, bootrom=rom)
+
+    def test_same_read_data_as_the_wishbone_path(self):
+        # the same random access sequence through a bridge without the fast path (BRAM behind the Wishbone model) gives the same read data
+        import random
+        rnd = random.Random(7)
+        ops = [(rnd.randrange(0, 0x1000), rnd.randrange(2), rnd.randrange(256)) for _ in range(300)]
+        fast, slow = [], []
+        def test_fast(dut, bram, mem, log):
+            for a, w, d in ops:
+                r = yield from cycle(dut, a, w, d)
+                if not w:
+                    fast.append(r)                                 # (the data of a write cycle means nothing)
+        self.make(test_fast)
+        def test_slow(dut, mem, log):
+            for a, w, d in ops:
+                r = yield from cycle(dut, a, w, d)
+                if not w:
+                    slow.append(r)
+        make(test_slow)
+        self.assertEqual(fast, slow)
+
+
 if __name__ == "__main__":
     unittest.main()
 

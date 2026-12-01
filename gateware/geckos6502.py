@@ -59,6 +59,10 @@ def add_6502_subsystem(soc, bram_contents=None, bram_size=BRAM_SIZE, bram_origin
     flash_origin = soc.bus.regions["spiflash"].origin
 
     soc.add_ram("bram6502", origin=bram_origin, size=bram_size, contents=bram_contents or [])
+    # Second port of the BRAM for the CPU bridge's fast path (gateware/cpu_bridge.py): true dual port, the Wishbone side stays as it is (host access, DMA).
+    bram_port = soc.bram6502.mem.get_port(write_capable=True, we_granularity=8)
+    # The port is a special like any other: it must be registered with a module, else its clock is not lowered to the domain's clock signal and the memory generator sees two different clocks.
+    soc.specials += bram_port
 
     # The LiteEth MAC, if the SoC has one, shows its packet buffers at physical blocks $EE-$EF and raises IRQ source 2.
     eth_origin = soc.bus.regions["ethmac"].origin if "ethmac" in soc.bus.regions else None
@@ -73,6 +77,7 @@ def add_6502_subsystem(soc, bram_contents=None, bram_size=BRAM_SIZE, bram_origin
         eth_base   = eth_origin,
         with_dev   = with_dev,   # device port $EFA0-$EFBF (Xosera host bus)
         bootrom    = bootrom,    # 256 bytes of the boot ROM overlay $FF00-$FFFF (gateware/bootrom.py), None = no boot ROM
+        bram_port  = bram_port,  # BRAM fast path: 2 instead of 7 clocks per 6502 cycle in BRAM
     )
     soc.bus.add_master(name="cpu6502", master=bridge.wishbone)
     if board is not None:

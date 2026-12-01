@@ -10,6 +10,11 @@
 # The bridge performs exactly one access per request (essential for CSRs with read side effects) and stalls the
 # CPU for as long as the bus takes (clock stretching).
 #
+# BRAM fast path (`bram_port`, a second port of the BRAM `Memory`: 32 bit wide, byte write enables, synchronous read): an access to a physical block below $10 is decoded in the
+# clock in which `req` rises, straight from `adr` (the MMU translation is combinatorial). A write goes to the port in that clock and `done` is asserted in it; a read presents the word
+# address in that clock and `done` follows in the next one, with the byte lane selected from the port's output. So the CPU needs 1 (write) or 2 (read) clocks per BRAM access instead of 5.
+# Every other region (main RAM, flash window, CSRs, ethernet buffers, local registers, device port, boot ROM overlay) keeps the slow path through DECODE. `adr` must be stable while `req` is high.
+#
 # CPU address map (see docs/DESIGN.md sections 6 and 7):
 #   $E800-$EF7F  15 CSR slots of 128 bytes   -> CSRWindow (before the MMU)
 #   $EF80-$EFEF  local bridge registers      -> `local_*` port (IRQ controller, CPU control, SYSPORT shim, ...)
@@ -31,7 +36,7 @@ from csr_window import CSRWindow
 # CPUBridge ----------------------------------------------------------------------------------------
 
 class CPUBridge(LiteXModule):
-    def __init__(self, csr_base, bram_base, ram_base, flash_base, eth_base=None, with_dev=False, bootrom=None):
+    def __init__(self, csr_base, bram_base, ram_base, flash_base, eth_base=None, with_dev=False, bootrom=None, bram_port=None):
         # CPU adapter side.
         self.req   = Signal()
         self.adr   = Signal(16)
@@ -39,6 +44,7 @@ class CPUBridge(LiteXModule):
         self.dout  = Signal(8)   # Write data from the CPU.
         self.din   = Signal(8)   # Read data to the CPU.
         self.done  = Signal()
+        self.chain = Signal()    # with `done`: the access was a BRAM fast path access, the adapter may start the next cycle in the clock after `done` (see cpu_bridge BRAM fast path).
         self.rst   = Signal()    # 6502 reset: MMU back to the identity map.
 
         # Local registers ($EF80-$EFEF): zero-wait byte port.
@@ -90,8 +96,13 @@ class CPUBridge(LiteXModule):
         lane_r = Signal(2)
         mem_adr = Signal(len(mem.adr))
 
+        self.fsm = fsm = FSM(reset_state="IDLE")
+        idle = fsm.ongoing("IDLE")
+        cur_adr = Signal(16)
+        self.comb += cur_adr.eq(Mux(idle, self.adr, adr_r))     # the fast path decodes the live address, everything else the latched one
+
         self.comb += [
-            mmu.cpu_adr.eq(adr_r),
+            mmu.cpu_adr.eq(cur_adr),
             mmu.din.eq(din_r),
             mmu.rst.eq(self.rst),
             # CSR window.
@@ -143,14 +154,44 @@ class CPUBridge(LiteXModule):
 
         if bootrom is not None:
             self.comb += rom_port.adr.eq(adr_r[:8])
-        self.fsm = fsm = FSM(reset_state="IDLE")
+
+        # BRAM fast path.
+        fast_rd_dat = Signal(8)
+        if bram_port is not None:
+            bram_adr_bits = len(bram_port.adr)
+            bram_hit = Signal()
+            self.comb += bram_hit.eq(~mmu.is_io & (blk < 0x10) &
+                ~(self.rom_active & ~self.we & (self.adr[8:16] == 0xFF)))     # the boot ROM overlay reads take the slow path
+            fast_lane = Signal(2)
+            self.comb += fast_lane.eq(phys[:2])
+            self.comb += Case(lane_r, {i: fast_rd_dat.eq(bram_port.dat_r[8*i:8*(i + 1)]) for i in range(4)})
+            self.comb += bram_port.dat_w.eq(Cat(self.dout, self.dout, self.dout, self.dout))
+
         fsm.act("IDLE",
             If(self.req,
                 NextValue(adr_r, self.adr),
                 NextValue(we_r,  self.we),
                 NextValue(din_r, self.dout),
-                NextState("DECODE")
+                *([If(bram_hit,
+                    bram_port.adr.eq(phys[2:2 + bram_adr_bits]),
+                    If(self.we,
+                        bram_port.we.eq(1 << fast_lane),
+                        self.done.eq(1),
+                        self.chain.eq(1),
+                        NextState("RELEASE")
+                    ).Else(
+                        NextValue(lane_r, fast_lane),
+                        NextState("FASTRD")
+                    )
+                ).Else(
+                    NextState("DECODE")
+                )] if bram_port is not None else [NextState("DECODE")])
             )
+        )
+        fsm.act("FASTRD",
+            self.done.eq(1),
+            self.chain.eq(1),
+            NextState("RELEASE")
         )
         fsm.act("DECODE",
             If(mmu.is_io,
@@ -213,4 +254,4 @@ class CPUBridge(LiteXModule):
                 NextState("IDLE")
             )
         )
-        self.comb += self.din.eq(rdata)
+        self.comb += self.din.eq(Mux(fsm.ongoing("FASTRD"), fast_rd_dat, rdata)) if bram_port is not None else self.din.eq(rdata)

@@ -228,7 +228,7 @@ lib6502 returns these as the (negative) value in `A` with the carry set; the C w
 - **16-bit address space**, NMOS 6502 only (`-mcpu=mos6502`), no hardware multiply, 8x8->16 and 16-bit arithmetic are library calls: keep inner loops in 8 bits.
 - **Hardware access:** CSRs and the I/O page are reachable only for the system (drivers in `os/arch/litex`), not through user tasks; a program talks to devices through files (`a:eth0`, the console, the disk).
 - **Simulation speed:** the simulated 6502 runs at about 1 MHz of wall-clock speed; boot ~1 min.
-- **File read speed:** about 3 KB/s on the board, from the RAM disk and from the floppy alike (`examples/rdtest.c` measures it): GeckOS V2 moves every byte through a kernel stream (`PUTC` in `fsfat`, `GETC` in the program, a 64 byte buffer), and the soft 6502 spends about 7 sys clocks per BRAM bus cycle and 14 per SDRAM cycle (task memory is SDRAM). Programs that read a lot should be small and read in large `gk_read` blocks, but the stream rate is the limit. `wc` counts in 16 bits.
+- **File read speed:** about 4.5 KB/s on the board since the BRAM fast path of the CPU bridge (2026-12-01; 3 KB/s before), from the RAM disk and from the floppy alike (`examples/rdtest.c` measures it): GeckOS V2 moves every byte through a kernel stream (`PUTC` in `fsfat`, `GETC` in the program, a 64 byte buffer), and the soft 6502 spends 3 sys clocks per BRAM bus cycle (7 before) and about 15 per SDRAM cycle (task memory is SDRAM, so SDRAM is now 60% of the clocks). Programs that read a lot should be small and read in large `gk_read` blocks, but the stream rate is the limit. `wc` counts in 16 bits.
 
 ## 10 Examples (`examples/`)
 

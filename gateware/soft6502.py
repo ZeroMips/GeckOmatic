@@ -11,7 +11,8 @@
 #
 #   RUN    (RDY=1)  : AB/WE/DO are valid combinatorially, sampled; the core advances at the clock edge.
 #   ACCESS (RDY=0)  : the bridge performs the one access for the sampled cycle; the core is frozen.
-#                     The read data becomes DI of the next RUN cycle.
+#                     The read data becomes DI of the next RUN cycle. When the access is done the next RUN follows at once if the CPU
+#                     control allows it (`may_run`), else the adapter waits in IDLE (halt, step).
 #
 # One 6502 cycle = one bridge access; the CPU is stalled for as long as the bus takes (clock stretching).
 
@@ -84,7 +85,13 @@ class Soft6502(LiteXModule):
             bridge.req.eq(1),
             If(bridge.done,
                 NextValue(di, bridge.din),
-                NextState("IDLE")
+                If(ctrl.may_run & bridge.chain,
+                    # the next cycle starts at once (no IDLE clock in between): the handshake with the CPU control is the same as in IDLE
+                    ctrl.cycle_start.eq(1),
+                    NextState("RUN")
+                ).Else(
+                    NextState("IDLE")
+                )
             )
         )
         # 6502 reset forces the adapter idle (the core itself resets asynchronously).

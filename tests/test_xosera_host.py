@@ -126,6 +126,36 @@ class TestXoseraHost(unittest.TestCase):
         self.assertEqual(res["after"], 0x1235)     # side effect exactly once
         self.assertEqual(res["rcnt"], 2)
 
+    def test_request_waits_until_xosera_is_out_of_reset(self):
+        # A bus cycle during the power-up reset would be lost: the host holds the request until `ready`, then performs it and the write sticks.
+        res = {}
+        def gen(dut):
+            yield dut.host.ready.eq(0)
+            yield dut.host.adr.eq(5*2)
+            yield dut.host.we.eq(1)
+            yield dut.host.din.eq(0x77)
+            yield dut.host.stb.eq(1)
+            for _ in range(80):                      # far longer than an access takes: still no ack, no bus cycle
+                yield
+                assert not (yield dut.host.ack), "ack while Xosera is in reset"
+            res["writes_before"] = (yield dut.model.writes)
+            yield dut.host.ready.eq(1)
+            n = 0
+            while not (yield dut.host.ack):
+                yield
+                n += 1
+                assert n < 200, "no ack after ready"
+            yield dut.host.stb.eq(0)
+            yield
+            yield from access(dut, 5*2 + 1, 1, 0x88)
+            res["w"] = (yield dut.model.regs[5])
+            hi, _ = yield from access(dut, 5*2 + 0, 0)
+            res["hi"] = hi
+        self.run_bench(gen)
+        self.assertEqual(res["writes_before"], 0)
+        self.assertEqual(res["w"], 0x7788)
+        self.assertEqual(res["hi"], 0x77)
+
     def test_back_to_back_and_registers_independent(self):
         res = []
         def gen(dut):

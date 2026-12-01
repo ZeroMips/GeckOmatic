@@ -36,7 +36,7 @@ Local checkouts instead of the network: `GECKOS_LOCAL_SRC=<path to a local check
 Never `pkill -f`/`pgrep -f` with a pattern that also matches your own shell command line; kill by exact PID.
 
 ## Layout
-- `gateware/`: `mmu.py`, `csr_window.py` (slot mapper + 32-bit latch), `cpu_bridge.py` (CPU-agnostic req/done bridge),
+- `gateware/`: `mmu.py`, `csr_window.py` (slot mapper + 32-bit latch), `cpu_bridge.py` (CPU-agnostic req/done bridge; BRAM fast path through a second BRAM port: 2-3 clocks per 6502 cycle instead of 7),
   `soft6502.py` (Arlet core adapter), `cpu_ctrl.py`, `irq_ctrl.py`, `local_regs.py`, `geckos6502.py` (subsystem + pinned CSR
   pages), `geckos_versa.py` (SoC target), `crg.py`.
 - Xosera video (`--with-xosera`, needs `--with-6502`): `xosera.py` (module), `xosera_rtl.py` (copies and patches `third_party/xosera`, pinned at bbae403: the revision whose register
