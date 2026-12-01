@@ -149,7 +149,7 @@ def cmd_fs(t, a):
         out_bytes(data, a.local or os.path.basename(a.path))
     elif a.action == "put":
         n = t.fs_modify(src, ["mcopy", "-o", a.local, "::" + a.path])
-        print(f"{a.local} -> {a.path} ({n} blocks written; reset the 6502 so that fsfat re-reads the disk)")
+        print(f"{a.local} -> {a.path} ({n} blocks written; fsfat caches the FAT: restart the kernel with `gk.py cpu reboot --no-bootrom` (the CPU must be running, not halted; a reboot WITH the boot ROM reloads the disk from the flash and loses the file); until then files longer than one cluster read truncated)")
     elif a.action == "rm":
         t.fs_modify(src, ["mdel", "::" + a.path])
     elif a.action == "mkdir":

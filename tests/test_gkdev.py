@@ -29,7 +29,7 @@ def gkcc(src, out):
 class TestBuild(unittest.TestCase):
     def test_c_examples_build_into_valid_o65(self):
         with tempfile.TemporaryDirectory() as d:
-            for name in ("hello.c", "args.c", "mycat.c", "printf.c"):
+            for name in ("hello.c", "args.c", "mycat.c", "printf.c", "ged.c"):
                 out = os.path.join(d, name.split(".")[0])
                 gkcc(name, out)
                 o = elf2o65.decode(open(out, "rb").read())
@@ -112,7 +112,7 @@ class TestMakefile(unittest.TestCase):
     def test_examples_makefile_builds_everything(self):
         r = make(["-C", os.path.join(ROOT, "examples"), "OUT=" + os.path.join(self.d, "ex")], ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "ex"))), ["args.o65", "hello.o65", "hellos.o65", "mycat.o65", "printf.o65"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "ex"))), ["args.o65", "ged.o65", "hello.o65", "hellos.o65", "mycat.o65", "printf.o65"])
 
 
 @unittest.skipUnless(os.environ.get("RUN_SIM") == "1" and os.path.exists(CLANG) and shutil.which("xa"), "set RUN_SIM=1 (needs llvm-mos, xa65, mtools, verilator)")

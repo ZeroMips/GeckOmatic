@@ -77,6 +77,18 @@ __gk_fwrite:
         tax
         rts
 
+; int gk_fcmd(char op, const char *names)   file operations (lib6502 fcmd, offset 30): op GK_FC_*, names "name",0 (rename: "name",0,"new bare name",0); 0 or an error
+        .global gk_fcmd
+gk_fcmd:
+        tax
+        lda     __rc2
+        ldy     __rc3
+        jsr     LIB6502+30
+        bcs     err
+        lda     #0
+        tax
+        rts
+
 ; void gk_exit(char code)                 ends the task (never returns)
         .global gk_exit
 gk_exit:

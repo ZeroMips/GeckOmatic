@@ -26,7 +26,7 @@ def build(window=BIOS_WINDOW):
     """-> the 256 bytes of the boot ROM for a BIOS record at flash window `window` (64 KB units; xa65 is needed)."""
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "bootrom.bin")
-        r = subprocess.run(["xa", "-DBIOS_WINDOW=%d" % window, "-o", out, SOURCE], capture_output=True, text=True)
+        r = subprocess.run(["xa", "-XMASM", "-DBIOS_WINDOW=%d" % window, "-o", out, SOURCE], capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError("xa failed on the boot ROM:\n" + r.stdout + r.stderr)
         data = open(out, "rb").read()

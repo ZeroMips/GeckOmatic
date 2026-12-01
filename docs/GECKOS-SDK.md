@@ -91,18 +91,19 @@ struct gk_iov { void *buf; unsigned len; };
 
 | Function | Description | Status |
 |---|---|---|
-| `int gk_open(const char *name, char mode)` | Opens `name` (section 7: `Device:directory/file`, relative to the current directory) with `GK_OPEN_*`; returns the file number or an error. The open-mode bits `$80` (truncate), `$40` (exclusive), `$20` (no create) of lib6502 can be or'ed to `mode`. | read **[verified]**, write modes **[not verified]** |
+| `int gk_open(const char *name, char mode)` | Opens `name` (section 7: `Device:directory/file`, relative to the current directory) with `GK_OPEN_*`; returns the file number or an error. The open-mode bits `$80` (truncate), `$40` (exclusive), `$20` (no create) of lib6502 can be or'ed to `mode`. | read and `GK_OPEN_WR` **[verified]** (simulation): `GK_OPEN_WR` creates a *new* file and fails with `E_FILEXIST` (-38) if it exists (fsfat has no overwrite mode behind lib6502: delete first, see `gk_fcmd`); a file that was just closed stays locked for a moment: `gk_open` returns `GK_E_FLOCKED` (-41), retry after `gk_yield()` (one retry was enough) |
 | `int gk_close(char fd)` | Closes a file; pushes pending data first. 0 or an error. | **[verified]** |
 | `int gk_read(int fd, void *buf, unsigned len)` | Blocking read of up to `len` bytes; returns the bytes read, **0 at the end of the file**, or an error if nothing was read. May return fewer than `len` (a console returns one line, a file the rest of the file). | **[verified]** (file) |
 | `int gk_write(int fd, const void *buf, unsigned len)` | Blocking write; returns the bytes written or an error. | **[verified]** (console) |
 | `int gk_getc(char fd)` | One byte (blocking); `GK_E_EOF` at the end. | **[verified]** |
 | `int gk_putc(char fd, char c)` | One byte (blocking); returns `c`. Writes to the console are raw: **a line end is CR LF** (13, 10). | **[verified]** |
+| `int gk_fcmd(char op, const char *names)` | lib6502 `fcmd`: `GK_FC_DELETE`, `GK_FC_RENAME` (`names` = `"old",0,"new bare name",0`: the second name has no drive or directory), `GK_FC_MKDIR`, `GK_FC_RMDIR`. 0 or an error. Like `gk_open` it can return `GK_E_FLOCKED` right after a close. | see `examples/ged.c` |
 | `void gk_exit(char code)` | Ends the program (`term`), never returns. `main` returning calls it. | **[verified]** |
 | `void gk_yield(void)` | Gives the CPU to the scheduler (a busy loop waiting for another task should call it; not needed otherwise: the scheduler pre-empts). | **[not verified]** |
 | `int __gk_fread(char fd, struct gk_iov *iov)`, `__gk_fwrite` | The raw blocking calls behind `gk_read`/`gk_write`; the `iov` (buffer, length) is advanced by what was transferred (lib6502 semantics, including "bytes may have been read although an error such as EOF is returned"). | **[verified]** |
 | `void gk_trace(char c)` | Debug: writes a letter directly to the console UART behind the OS. **Hangs in a user task** (a task cannot reach the I/O page): do not use. | no |
 
-Errors you will meet: `GK_E_EOF` (-10) from `gk_getc` at the end of a file; opening a missing file returned **-96** in the simulation (the file system task reports a customized code; the GeckOS documentation says
+Errors you will meet: `GK_E_EOF` (-10) from `gk_getc` at the end of a file; opening a missing file returned **-96** in the simulation and on the board (also from `gk_fcmd` delete of a missing file) (the file system task reports a customized code; the GeckOS documentation says
 `E_FNOFIL` -36 / `E_NOTFOUND`; test for `fd < 0`, not for a particular value).
 
 ## 4 The C library (llvm-mos libc)
@@ -216,6 +217,8 @@ lib6502 returns these as the (negative) value in `A` with the carry set; the C w
 
 - **Size:** a bare program is about 0.5 KB (assembly) to 1.7 KB (C, no libc output); `printf` brings it to 9 KB. The loader reads byte by byte through the file system task, so load time counts (simulation: 5 s/KB; not measured on hardware).
 - **Zero page:** 32 bytes for the llvm-mos registers (used bytes only), so a C program leaves the rest of the zero page to the system.
+- **Program size:** the loader takes one block for text, data, bss and soft stack together, and a task's user map is `$0000-$BFFF` (twelve 4 KB blocks, the first holds the zero page and the machine stack): **at most about 44 KB** (11 blocks) in total. A bigger program does not start: `OUT OF MEMORY` (`E_NOMEM`, -4) at once. `ged` is 17 KB of code plus its 22000 byte buffer and 4 KB of other data.
+- **Copying programs into the running RAM disk on the board** (`gk.py fs --src ram put prog.o65 /PROG` with the CPU halted): fsfat caches the FAT, so afterwards **resume and restart the kernel** with `gk.py cpu reboot --no-bootrom` (not the boot ROM: that reloads the disk from the flash). Without the restart a program longer than one cluster is read truncated and exits with the code 4 (`04 UNKNOWN`), which looks like a C runtime problem and is not (found 2026-12-01).
 - **Stack:** 1 KB soft stack by default for C data; the machine stack is one 256-byte page (return addresses, interrupts), keep call depth small. Large local arrays belong in static storage (bss) or the soft stack with `__gk_stack_size` raised.
 - **No heap in C.** The libc `malloc` is not wired up. lib6502 offers `malloc`/`mfree`/`realloc` (Appendix A, memory freed at exit) but they are not wrapped in `gk.h` **[not verified]**.
 - **16 arguments** at most; `argv[0]` is the program name.
@@ -236,6 +239,7 @@ lib6502 returns these as the (negative) value in `A` with the carry set; the C w
 | `mycat.c` | `gk_open`/`gk_read`/`gk_close`, error handling: `mycat board.txt` |
 | `printf.c` | formats `%s %c %d %u %x %ld` |
 | `hellos.a65` | an assembly program with `fputc` |
+| `ged.c` | **a nano-like full-screen text editor** (`ged file`): gap buffer of 22000 bytes, VT100 screen with a shadow copy (only changed characters are sent, the scroll region scrolls), arrows/Home/End/PgUp/PgDn/Del, `^O` write, `^X` exit, `^W` search, `^K` cut, `^U` paste, `^G` position. Saves through a temporary file (`GED.TMP`), delete and `gk_fcmd` rename, so a full disk keeps the old file. Verified on the i9 (2026-12-01): loads in 10 s, a key echoes in about 0.16 s, a save takes 1.2 s. Host test with a VT100 emulator and a random-session model: `tests/test_ged.py` |
 | `rdtest.c` | reads a file in 1 KB blocks and prints its length and a checksum: a data check and speed test of the block drivers (`rdtest d:blocks.bin`) |
 
 Tests: `python3 -m pytest -q tests/test_elf2o65.py tests/test_gkdev.py` (builds the examples; `RUN_SIM=1` also boots them, about 5 minutes).

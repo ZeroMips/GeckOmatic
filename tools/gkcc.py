@@ -47,7 +47,7 @@ def build_c(sources, out, cflags, keep_elf, stack):
 
 
 def build_asm(source, out, aflags):
-    cmd = ["xa", "-I" + GECKOS_INCLUDE, "-I" + os.path.dirname(os.path.abspath(source)), "-R", "-LLIB6502", *aflags, source, "-o", out]
+    cmd = ["xa", "-XMASM", "-I" + GECKOS_INCLUDE, "-I" + os.path.dirname(os.path.abspath(source)), "-R", "-LLIB6502", *aflags, source, "-o", out]
     r = subprocess.run(cmd)
     if r.returncode:
         sys.exit(r.returncode)
