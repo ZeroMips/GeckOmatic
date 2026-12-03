@@ -1,0 +1,141 @@
+(footprint "JTAG_Pads_1x4_P2.54mm"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "Four plated holes for the i9 module JTAG wires (TCK,TMS,TDI,TDO), 2.54 mm pitch, pad 4 = TDO at origin")
+	(property "Reference" "REF**"
+		(at 3.81 2.6 0)
+		(layer "F.SilkS")
+		(uuid "64c437cb-c4cb-4310-98a6-e6fd9608a6dc")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "JTAG_Pads_1x4_P2.54mm"
+		(at 3.81 -3.8 0)
+		(layer "F.Fab")
+		(uuid "3958ad10-d86a-4382-b889-123a042c9b6e")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "0c55e06d-fafa-43a1-80bb-0e248ae3b0d2")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "0a372b34-9d58-42a9-acf0-e15dc003ff52")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr through_hole)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_rect
+		(start -1.4 -1.4)
+		(end 9.02 1.4)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "46257f50-16f9-446e-a711-f9e4453ce99d")
+	)
+	(fp_text user "TDO"
+		(at 0 -2.2 0)
+		(layer "F.SilkS")
+		(uuid "42558452-f53b-43c2-90a7-293223639d1b")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(fp_text user "TDI"
+		(at 2.54 -2.2 0)
+		(layer "F.SilkS")
+		(uuid "5301a8ae-0ee7-4023-9926-b975336201bc")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(fp_text user "TMS"
+		(at 5.08 -2.2 0)
+		(layer "F.SilkS")
+		(uuid "fc8c31ca-f7dc-4f6b-bf0c-5c7327034a1a")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(fp_text user "TCK"
+		(at 7.62 -2.2 0)
+		(layer "F.SilkS")
+		(uuid "f9c0c205-595a-4567-9c70-4d9f12f477a0")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(pad "1" thru_hole circle
+		(at 7.62 0)
+		(size 1.7 1.7)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "b2cd9539-9010-4fab-bc47-c8a40a1cb556")
+	)
+	(pad "2" thru_hole circle
+		(at 5.08 0)
+		(size 1.7 1.7)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "ebdca7fe-6eaf-4678-b07a-ae51d8d71b07")
+	)
+	(pad "3" thru_hole circle
+		(at 2.54 0)
+		(size 1.7 1.7)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "723f5ef1-2082-44d8-a843-284ee6c7a49f")
+	)
+	(pad "4" thru_hole circle
+		(at 0 0)
+		(size 1.7 1.7)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "94147900-59b2-499a-adfa-e76d020ab56d")
+	)
+	(embedded_fonts no)
+)
