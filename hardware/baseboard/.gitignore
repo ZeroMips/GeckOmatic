@@ -5,3 +5,5 @@ fp-info-cache
 .konnect/
 *.bak
 .history/
+datasheets/*
+!datasheets/README.md

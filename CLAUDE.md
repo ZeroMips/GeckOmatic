@@ -56,6 +56,8 @@ Never `pkill -f`/`pgrep -f` with a pattern that also matches your own shell comm
 - `tools/check_globals.py` (guard, run by `geckos_versa.py --build`): fails if nextpnr-ecp5 promotes a clock net but routes it on no global line (silent, the clock is dead; stock nextpnr uses only globals 0..7 for most nets, so 8 clock nets max; PR YosysHQ/nextpnr#1822 lifts that, see docs/NETWORKING.md).
 - Tools: `tools/gk.py` (CLI for RAM/ROM/FS/CPU debugging), `tools/busscope.py` (web UI for the same plus the bus trace and a Screen tab: grab/live view of the Xosera scanout capture as PNG; runs wherever `litex_server` is reachable, binds to localhost: from another machine use an SSH tunnel, it has no authentication and can write memory and control the CPU), `tools/flash_jtag.py`, `tools/versa_board.py`, `tools/nettest.py`, `tools/ddr3_init.py` (host DDR3 init + read leveling + memtest), `tools/consolehub.py` (console hub: log file + TCP clients), `tools/gkterm.py` (interactive GeckOS console, Enter = CR; `litex_term` sends LF).
 
+- `hardware/baseboard/`: KiCad 10 project of the Colorlight i9 + 6502 baseboard (schematic, PCB, project libraries, spec in the Connection Overview markdown; vendor datasheets are not committed, see `hardware/baseboard/datasheets/README.md`). Edit KiCad files only while KiCad has them closed (check for `~*.lck`).
+
 ## GeckOS port
 - `os/` holds the port (`os/arch/litex`, a copy of csa65 plus LiteX specific files), the Makefile and `os/README.md` (build/run
   steps, status, findings). **In the Verilator simulation it boots to the `lsh` shell loaded from a FAT disk image (fsfat + block

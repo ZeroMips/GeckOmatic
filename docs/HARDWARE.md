@@ -153,3 +153,7 @@ from the workstation: `ssh -L 8780:localhost:8780 root@<futro>`, then http://loc
 Verified on the hardware (step 9 bitstream, flashed): `ctrl_scratch` = 0x12345678, `pcie_phy_link_status` = 0x201, busscope reports the target through the tunnel. `litex_server --pcie` reads word by word in Python:
 256 words in 19 ms (about 50 KB/s), slower than UARTBone (100 KB/s). A frame over PCIe needs a C reader with 32-bit loads (the endpoint's single-dword reads: see `scripts/pcimem32.c` of the ecp5-pcie-core
 session; a wider access could hang the CPU) and the BAR0 window onto DDR3. Not tried: multi-dword reads.
+
+## Baseboard (Colorlight i9 + 6502)
+
+The KiCad project of the baseboard for the Colorlight i9 lives in `hardware/baseboard/` (see its README). It is not part of the first hardware session above.
