@@ -86,3 +86,25 @@ class CPUControl(LiteXModule):
             setattr(self, f"mmu_map{k}", c)
             self.comb += c.status.eq(Cat(*[regs[4*k + j] for j in range(4)]))
             self.mmu_maps.append(c)
+
+    def add_cache(self, bridge):
+        """CSRs of the bridge's main RAM cache (added last so that no existing CSR address moves): `cache_enable` (reset 1), `cache_flush` (write 1: invalidate), `cache_hits` /
+        `cache_misses` (lookup counters, free running). The cache is also invalidated when the host resumes a halted 6502 or steps it, and when `cache_enable` is written (lines stay stale while the cache is off): the memory may have changed meanwhile."""
+        self.cache_enable = CSRStorage(1, reset=1, description="1: the main RAM cache of the CPU bridge is used, 0: every main RAM access goes to the bus.")
+        self.cache_flush  = CSRStorage(1, description="Write 1: invalidate the main RAM cache (it takes a few thousand clocks, the CPU runs uncached meanwhile).")
+        self.cache_hits   = CSRStatus(32, description="Main RAM cache lookups that hit.")
+        self.cache_misses = CSRStatus(32, description="Main RAM cache lookups that missed.")
+        halted      = Signal()
+        halted_prev = Signal()
+        resume      = Signal()
+        self.comb += [
+            halted.eq(self.control.fields.halt | self.external_halt),
+            resume.eq(halted_prev & ~halted),
+        ]
+        self.sync += halted_prev.eq(halted)
+        self.comb += [
+            bridge.cache_enable.eq(self.cache_enable.storage[0]),
+            bridge.cache_flush.eq((self.cache_flush.re & self.cache_flush.storage[0]) | self.cache_enable.re | resume | (self.step.re & self.step.storage[0])),
+            self.cache_hits.status.eq(bridge.cache_hits),
+            self.cache_misses.status.eq(bridge.cache_misses),
+        ]

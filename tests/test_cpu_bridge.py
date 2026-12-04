@@ -325,6 +325,218 @@ class TestBramFastPath(unittest.TestCase):
         self.assertEqual(fast, slow)
 
 
+CACHE_WORDS = 2048
+
+class TestMainRamCache(unittest.TestCase):
+    """The main RAM cache: hits without bus access in one clock, write-through with the merged word, no allocation on write misses, flushes, uncached blocks."""
+    def make(self, test, wait=0, flush_slots=(), cache_end=0xEB, with_bram=False):
+        extra = {}
+        if with_bram:
+            bram = Memory(32, 1 << 14)
+            port = bram.get_port(write_capable=True, we_granularity=8)
+            extra = dict(bram_port=port)
+        dut = CPUBridge(csr_base=CSR_BASE, bram_base=BRAM_BASE, ram_base=RAM_BASE, flash_base=FLASH_BASE,
+                        cache_words=CACHE_WORDS, cache_end=cache_end, cache_flush_slots=flush_slots, **extra)
+        if with_bram:
+            dut.specials += bram
+        mem, log = {}, []
+        def local_model():
+            while True:
+                yield dut.local_dout.eq(0)
+                yield
+        def wrapped(dut, mem, log):
+            for _ in range(CACHE_WORDS + 40):                   # the power-up invalidation walks over the whole cache
+                yield
+            yield from cycle(dut, 0xEFF4, 1, 0x42)            # MMU[4] = $42: CPU $4000-$4FFF -> main RAM block $42
+            del log[:]
+            yield from test(dut, mem, log)
+        run_simulation(dut, [wrapped(dut, mem, log), wb_slave(dut, mem, log, wait), passive(local_model)()])
+        return mem, log
+
+    @staticmethod
+    def wadr(cpu_adr):
+        phys = 0x42000 + (cpu_adr & 0xFFF)
+        return (RAM_BASE + phys - 0x10000) >> 2
+
+    def test_read_miss_then_hit(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4abc)] = 0x44332211
+            d, n_miss = yield from cycle_timed(dut, 0x4abc)
+            self.assertEqual(d, (0x44332211 >> (8 * (0xabc & 3))) & 0xFF)
+            self.assertEqual(len(log), 1)
+            d2, n_hit = yield from cycle_timed(dut, 0x4abc)
+            self.assertEqual(d2, d)
+            self.assertEqual(len(log), 1)                       # no second bus access
+            self.assertEqual(n_hit, 1)                          # done one clock after req rose
+            self.assertGreater(n_miss, n_hit)
+        self.make(test)
+
+    def test_all_bytes_of_a_word_hit_after_one_miss(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4100)] = 0xDDCCBBAA
+            got = []
+            for i in range(4):
+                got.append((yield from cycle(dut, 0x4100 + i)))
+            self.assertEqual(got, [0xAA, 0xBB, 0xCC, 0xDD])
+            self.assertEqual(len(log), 1)
+        self.make(test)
+
+    def test_write_hit_updates_cache_and_writes_the_whole_word(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4200)] = 0xDDCCBBAA
+            yield from cycle(dut, 0x4201)                       # miss: fills the line
+            yield from cycle(dut, 0x4202, 1, 0x99)              # byte write into the cached word
+            self.assertEqual(log[-1], ("w", self.wadr(0x4200), 0xF, 0xDD99BBAA))      # the merged word, all lanes: no read-modify-write on the bus
+            self.assertEqual([x[0] for x in log], ["r", "w"])
+            self.assertEqual((yield from cycle(dut, 0x4202)), 0x99)
+            self.assertEqual((yield from cycle(dut, 0x4203)), 0xDD)
+            self.assertEqual((yield from cycle(dut, 0x4200)), 0xAA)
+            self.assertEqual(len(log), 2)                       # all served by the cache
+            self.assertEqual(mem[self.wadr(0x4200)], 0xDD99BBAA)
+        self.make(test)
+
+    def test_write_miss_is_partial_and_does_not_allocate(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4300)] = 0x44332211
+            yield from cycle(dut, 0x4301, 1, 0x77)              # cold: a plain byte write on the bus
+            self.assertEqual(log[0], ("w", self.wadr(0x4300), 1 << 1, 0x77777777))
+            self.assertEqual((yield from cycle(dut, 0x4301)), 0x77)      # a read misses (nothing was allocated) and sees the written value
+            self.assertEqual([x[0] for x in log], ["w", "r"])
+            self.assertEqual((yield from cycle(dut, 0x4300)), 0x11)
+            self.assertEqual(len(log), 2)                       # the read filled the line
+        self.make(test)
+
+    def test_conflicting_addresses_evict_each_other(self):
+        def test(dut, mem, log):
+            a, b = 0x4010, 0x4010 + 0x2000                       # 8 KB apart: the same index with 2048 words, other block
+            yield from cycle(dut, 0xEFF6, 1, 0x44)               # MMU[6] = $44: CPU $6000 -> block $44 (phys +$2000 from block $42)
+            mem[self.wadr(a)] = 0x000000A1
+            mem[(RAM_BASE + 0x44010 - 0x10000) >> 2] = 0x000000B2
+            seq = []
+            for _ in range(3):
+                seq.append((yield from cycle(dut, 0x4010)))
+                seq.append((yield from cycle(dut, 0x6010)))
+            self.assertEqual(seq, [0xA1, 0xB2] * 3)
+            self.assertEqual(len(log), 6)                        # every access a miss: they evict each other
+        self.make(test)
+
+    def test_uncached_block_always_uses_the_bus(self):
+        def test(dut, mem, log):
+            yield from cycle(dut, 0xEFF5, 1, 0xEB)               # MMU[5] = $EB: the floppy DMA buffer, not cacheable
+            mem[(RAM_BASE + 0xEB000 - 0x10000) >> 2] = 0x5A
+            for _ in range(3):
+                self.assertEqual((yield from cycle(dut, 0x5000)), 0x5A)
+            self.assertEqual(len(log), 3)
+        self.make(test)
+
+    def test_flush_strobe_invalidates(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4400)] = 0x11
+            yield from cycle(dut, 0x4400)
+            yield from cycle(dut, 0x4400)
+            self.assertEqual(len(log), 1)
+            mem[self.wadr(0x4400)] = 0x22                        # somebody else changed the memory (the host while the CPU was halted)
+            yield dut.cache_flush.eq(1)
+            yield
+            yield dut.cache_flush.eq(0)
+            for _ in range(CACHE_WORDS + 40):
+                yield
+            self.assertEqual((yield from cycle(dut, 0x4400)), 0x22)
+            self.assertEqual(len(log), 2)
+        self.make(test)
+
+    def test_cpu_reset_invalidates(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4500)] = 0x31
+            yield from cycle(dut, 0x4500)
+            yield from cycle(dut, 0xEFF4, 1, 0x42)               # (the MMU is reset by `rst`: set the mapping again afterwards)
+            yield dut.rst.eq(1)
+            yield
+            yield dut.rst.eq(0)
+            for _ in range(CACHE_WORDS + 40):
+                yield
+            yield from cycle(dut, 0xEFF4, 1, 0x42)
+            mem[self.wadr(0x4500)] = 0x32
+            self.assertEqual((yield from cycle(dut, 0x4500)), 0x32)
+        self.make(test)
+
+    def test_write_to_the_sdram_csr_slot_invalidates(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4600)] = 0x41
+            yield from cycle(dut, 0x4600)
+            yield from cycle(dut, 0xE800 + 5*0x80 + 4, 1, 0x01)  # a write to CSR slot 5 (the SDRAM controller in the SoC)
+            for _ in range(CACHE_WORDS + 40):
+                yield
+            nlog = len(log)
+            yield from cycle(dut, 0x4600)
+            self.assertEqual(len(log), nlog + 1)                 # a miss again
+        self.make(test, flush_slots=(5,))
+
+    def test_csr_read_does_not_flush(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4600)] = 0x41
+            yield from cycle(dut, 0x4600)
+            yield from cycle(dut, 0xE800 + 5*0x80 + 4)           # a read of the slot: no flush
+            for _ in range(CACHE_WORDS + 40):
+                yield
+            nlog = len(log)
+            yield from cycle(dut, 0x4600)
+            self.assertEqual(len(log), nlog)                     # still a hit
+        self.make(test, flush_slots=(5,))
+
+    def test_disabled_cache_uses_the_bus_every_time(self):
+        def test(dut, mem, log):
+            yield dut.cache_enable.eq(0)
+            mem[self.wadr(0x4700)] = 0x61
+            for _ in range(3):
+                self.assertEqual((yield from cycle(dut, 0x4700)), 0x61)
+            self.assertEqual(len(log), 3)
+        self.make(test)
+
+    def test_counters(self):
+        def test(dut, mem, log):
+            mem[self.wadr(0x4800)] = 0x71
+            for _ in range(5):
+                yield from cycle(dut, 0x4800)
+            yield
+            self.assertEqual(((yield dut.cache_misses), (yield dut.cache_hits)), (1, 4))
+        self.make(test)
+
+    def test_bram_and_cache_side_by_side(self):
+        def test(dut, mem, log):
+            yield from cycle(dut, 0x0100, 1, 0x5A)               # BRAM (fast path): no bus
+            self.assertEqual((yield from cycle(dut, 0x0100)), 0x5A)
+            self.assertEqual(log, [])
+            mem[self.wadr(0x4900)] = 0x6C
+            self.assertEqual((yield from cycle(dut, 0x4900)), 0x6C)
+            self.assertEqual((yield from cycle(dut, 0x4900)), 0x6C)
+            self.assertEqual(len(log), 1)
+        self.make(test, with_bram=True)
+
+    def test_random_accesses_match_a_byte_memory(self):
+        import random
+        rnd = random.Random(11)
+        def test(dut, mem, log):
+            yield from cycle(dut, 0xEFF6, 1, 0x44)
+            ref = {}
+            addrs = [0x4000 + rnd.randrange(0, 0x40) for _ in range(12)] + [0x6000 + rnd.randrange(0, 0x40) for _ in range(12)] + [0x4010 + i for i in range(8)]
+            reads = 0
+            for _ in range(400):
+                a = rnd.choice(addrs)
+                if rnd.random() < 0.35:
+                    d = rnd.randrange(256)
+                    yield from cycle(dut, a, 1, d)
+                    ref[a] = d
+                else:
+                    r = yield from cycle(dut, a)
+                    self.assertEqual(r, ref.get(a, 0), "read of %04x" % a)
+                    reads += 1
+            yield
+            self.assertEqual((yield dut.cache_hits) + (yield dut.cache_misses), 400)      # every access (read or write) is one lookup
+            self.assertGreater((yield dut.cache_hits), 100)
+        self.make(test)
+
+
 if __name__ == "__main__":
     unittest.main()
 

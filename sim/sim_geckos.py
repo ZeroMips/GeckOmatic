@@ -72,7 +72,7 @@ class SimGeckOS(SoCCore):
     csr_map = dict(CSR_PAGES)  # Pinned CSR pages: the 6502 slots.
     csr_map["floppy"] = csr_map.pop("ddrphy")     # the 6502 reaches CSR slots 0-14 only (the floppy's page 22 is host-only): the simulation has no DDR3 PHY, its slot 4 is free (the i9 target does the same)
 
-    def __init__(self, firmware, sys_clk_freq=int(50e6), flash_contents=None, trace=False, trace_all=0, ram_contents=None, trace_adr=(), host_bridge=False, bus_trace_depth=1024, with_ethernet=False, eth_tx_buffer=False, with_xosera=False, output_dir="build/sim_geckos", dump_frames=None, dump_vram=None, floppy_image=None, bootrom=None):
+    def __init__(self, firmware, sys_clk_freq=int(50e6), flash_contents=None, trace=False, trace_all=0, ram_contents=None, trace_adr=(), host_bridge=False, bus_trace_depth=1024, with_ethernet=False, eth_tx_buffer=False, with_xosera=False, output_dir="build/sim_geckos", dump_frames=None, dump_vram=None, floppy_image=None, bootrom=None, sdram_cache_words=2048):
         platform = Platform()
         self.crg = CRG(platform, with_pix=with_xosera)
         SoCCore.__init__(self, platform, sys_clk_freq,
@@ -132,6 +132,8 @@ class SimGeckOS(SoCCore):
             board         = board,
             with_dev      = with_xosera,
             bootrom       = bootrom,
+            sdram_cache_words = sdram_cache_words,    # the main RAM cache of the CPU bridge, as on the i9 (the simulated RAM is fast, this tests the logic)
+            sdram_cache_end   = 0xEB if floppy_image else 0xEE,
         )
         if with_xosera:
             # Xosera video (RTL of third_party/xosera, patched copy in <output dir>/gateware): host bus on the bridge's device port $EFA0-$EFBF.
@@ -199,6 +201,7 @@ def main():
     parser.add_argument("--with-ethernet", action="store_true", help="LiteEth MAC with the simulation PHY model and the NetPort test CSRs.")
     parser.add_argument("--eth-tx-buffer", action="store_true", help="With --with-ethernet: the registered transmit stages of the Versa target (gateware/eth_pipe.py).")
     parser.add_argument("--with-xosera", action="store_true", help="Xosera video on the device port $EFA0-$EFBF (pixel clock = sys clock / 3).")
+    parser.add_argument("--sdram-cache-words", type=int, default=2048, help="Main RAM cache of the CPU bridge in words (0 = none).")
     parser.add_argument("--dump-frames", metavar="FIRST:COUNT", help="With --with-xosera: print the pixels of COUNT frames from frame FIRST ($display, see tools/simframes.py).")
     parser.add_argument("--dump-vram", type=int, metavar="CYCLES", help="With --with-xosera: write the VRAM to <output dir>/gateware/vram_dump.mem after CYCLES pixel clocks.")
     parser.add_argument("--bootrom", action="store_true", help="Boot ROM overlay on $FF00-$FFFF (gateware/bootrom.py; the BIOS record is looked for at the start of the 64 KB flash stand-in).")
@@ -234,7 +237,8 @@ def main():
                     ram_contents=to_words(bytes(ram)), trace_adr=args.trace_adr, host_bridge=args.host_bridge, with_ethernet=args.with_ethernet, eth_tx_buffer=args.eth_tx_buffer,
                     with_xosera=args.with_xosera, output_dir=args.output_dir,
                     dump_frames=tuple(int(v) for v in args.dump_frames.split(":")) if args.dump_frames else None,
-                    dump_vram=args.dump_vram, floppy_image=open(args.floppy_image, "rb").read() if args.floppy_image else None, bootrom=bootrom_img)
+                    dump_vram=args.dump_vram, floppy_image=open(args.floppy_image, "rb").read() if args.floppy_image else None, bootrom=bootrom_img,
+                    sdram_cache_words=args.sdram_cache_words)
 
     sim_config = SimConfig()
     sim_config.add_clocker("sys_clk", freq_hz=int(50e6))

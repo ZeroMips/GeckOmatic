@@ -52,7 +52,8 @@ BUS_TRACE_ORIGIN = 0x00010000
 BRAM_ORIGIN = 0x01000000
 BRAM_SIZE   = 0x10000
 
-def add_6502_subsystem(soc, bram_contents=None, bram_size=BRAM_SIZE, bram_origin=BRAM_ORIGIN, irq_sources=(), autorun=False, bus_trace_depth=1024, board=None, with_dev=False, bootrom=None):
+def add_6502_subsystem(soc, bram_contents=None, bram_size=BRAM_SIZE, bram_origin=BRAM_ORIGIN, irq_sources=(), autorun=False, bus_trace_depth=1024, board=None, with_dev=False, bootrom=None,
+                       sdram_cache_words=0, sdram_cache_end=0xEB):
     """Adds the 6502 subsystem to `soc` (needs regions: csr, main_ram, spiflash)."""
     csr_origin   = soc.mem_map["csr"]
     ram_origin   = soc.bus.regions["main_ram"].origin
@@ -78,6 +79,9 @@ def add_6502_subsystem(soc, bram_contents=None, bram_size=BRAM_SIZE, bram_origin
         with_dev   = with_dev,   # device port $EFA0-$EFBF (Xosera host bus)
         bootrom    = bootrom,    # 256 bytes of the boot ROM overlay $FF00-$FFFF (gateware/bootrom.py), None = no boot ROM
         bram_port  = bram_port,  # BRAM fast path: 2 instead of 7 clocks per 6502 cycle in BRAM
+        cache_words = sdram_cache_words,       # main RAM cache (gateware/cpu_bridge.py); 0 = none
+        cache_end   = sdram_cache_end,         # first physical block it must not cache (the floppy's DMA buffer, else the Ethernet buffers at $EE)
+        cache_flush_slots = (CSR_PAGES["sdram"],) if sdram_cache_words else (),   # a write to the SDRAM controller invalidates it
     )
     soc.bus.add_master(name="cpu6502", master=bridge.wishbone)
     if board is not None:
@@ -92,6 +96,8 @@ def add_6502_subsystem(soc, bram_contents=None, bram_size=BRAM_SIZE, bram_origin
 
     soc.core6502 = Soft6502(soc.platform, bridge, soc.cpu_ctrl, irq=soc.irq_ctrl.irq)
     soc.cpu_ctrl.mirror_mmu(bridge.mmu.regs)
+    if sdram_cache_words:
+        soc.cpu_ctrl.add_cache(bridge)
 
     # Logic analyzer for the 6502 bus: one record per bus cycle (see gateware/bus_trace.py, tools/busscope.py).
     if bus_trace_depth:

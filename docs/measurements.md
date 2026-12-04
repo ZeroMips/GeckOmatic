@@ -171,3 +171,17 @@ Timing: `sys` 57.7 MHz (50 MHz target, 59 MHz before), `eth_rx` 126.9 MHz; the C
 **On the board** (`rdtest c:ged`, three runs each; the checksum `4cfddc46` is the same): 11.46 s (2.4 KB/s) -> **6.03 s (4.5 KB/s)**; `ged` to its first screen 8.71 s -> 4.60 s. Profile afterwards: BRAM 3.04 clocks per cycle (71.7% of the cycles, 37.1% of the clocks), **SDRAM 14.8 clocks per cycle (23.7% of the cycles, 59.7% of the clocks)**, MMU registers 4 clocks, 5.88 clocks per cycle on average. The next step is the SDRAM (a cache), then the MMU/local register cycles.
 
 **A side effect found by the simulation:** Xosera drops a register write that arrives while it is in its power-up reset (32 pixel clocks, about 96 sys clocks). With 7-clock BRAM cycles the first access of `xoseratest` came just after the reset, with the fast path 18 clocks earlier, inside it: the readback returned 0. `XoseraHost.ready` (from `xosera.py`) now holds the request until Xosera is out of reset (`tests/test_xosera_host.py`).
+
+## CPU bridge main RAM cache (2026-12-01, Colorlight i9, `build/i9cache_s2`)
+
+Direct mapped cache in front of the SDRAM in the CPU bridge (`--sdram-cache-words 2048`: 2048 words of 32 bit plus a tag byte each, 8 KB of data, 5 more DP16KD: 51 of 108; physical pages `$10-$EA`, the CSR window and the I/O pages are never cached; write through, a write hit updates the line; the cache is invalidated by a write to the SDRAM CSR page, when the host resumes or steps the CPU, and on every write to `cpu_ctrl_cache_enable`). Timing met: `sys` 55.0 MHz, `eth_rx` 128 MHz, LUT4 24 %.
+
+| `rdtest c:ged` (27911 bytes from the RAM disk) | cache off | cache on |
+|---|---|---|
+| time | 6.03 s (4.5 KB/s) | 5.02 s (5.4 KB/s) |
+| clocks per 6502 cycle in the bus trace (13 k cycles) | 5.76 | 3.28 |
+| SDRAM accesses per run | not counted | 4.56 M (hit rate 99.7 %) |
+
+Finding: the gain is only 1.2x end to end although 99.7 % of the SDRAM accesses hit. A run is about 4.56 M SDRAM accesses; each saves about 12 clocks, 55 M clocks = 1.0 s, which is exactly the difference. So SDRAM was about 17 % of the time after the BRAM fast path, not the 60 % the (short) bus trace windows suggested. The rest is about 80 M 6502 cycles at about 3 clocks each, all in BRAM: roughly 3000 cycles per byte read, far more than a 1 MHz 6502 needs for the same file, so the time goes into the kernel/IPC path or waiting loops, not into the memory system. The next lever is therefore in the software (where those cycles go), not in the bridge.
+
+Switching the cache off and on again while GeckOS runs hung the kernel (stale lines after uncached writes); fixed by the flush on every `cache_enable` write (test `test_cache_flushed_on_every_enable_write`, not yet in a bitstream: the loaded one still has the bug, the cache stays on by default so normal use is not affected).

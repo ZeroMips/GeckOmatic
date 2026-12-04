@@ -149,7 +149,7 @@ class GeckOSColorlightSoC(SoCCore):
         self.add_ethernet_timing_constraints(phy)
 
     def __init__(self, platform, sys_clk_freq=int(50e6), uart_baudrate=1000000, flash_clk_freq=25e6, firmware=None, with_ethernet=False, with_etherbone=False, eth_phy=0,
-                 eth_ip="192.168.1.50", eth_tx_buffer=True, eth_sys_datapath=True, rmw_ram=True, with_hdmi=False, eth_diag=False, with_udp_video=False, udp_video_ip="192.168.109.65", udp_video_mac=0x024745434b31, eth_inband=False, eth_fixed_1g=False, eth_tx_delay=0.0, eth_rx_delay=2.0, board="i9", bus_trace_depth=1024, with_xosera=False, with_floppy=False, with_bootrom=False, output_dir="build/geckos_colorlight"):
+                 eth_ip="192.168.1.50", eth_tx_buffer=True, eth_sys_datapath=True, rmw_ram=True, with_hdmi=False, eth_diag=False, with_udp_video=False, udp_video_ip="192.168.109.65", udp_video_mac=0x024745434b31, eth_inband=False, eth_fixed_1g=False, eth_tx_delay=0.0, eth_rx_delay=2.0, board="i9", bus_trace_depth=1024, with_xosera=False, with_floppy=False, with_bootrom=False, sdram_cache_words=2048, output_dir="build/geckos_colorlight"):
         assert not with_hdmi or (with_xosera and board == "i9"), "--with-hdmi needs --with-xosera and the i9 board"
         self.crg = ColorlightCRG(platform, sys_clk_freq, with_hdmi=with_hdmi)
 
@@ -233,6 +233,8 @@ class GeckOSColorlightSoC(SoCCore):
                 bus_trace_depth = bus_trace_depth,
                 board           = None,
                 with_dev        = with_xosera,
+                sdram_cache_words = sdram_cache_words,                       # main RAM cache of the CPU bridge (0 = none), never over the floppy DMA buffer
+                sdram_cache_end   = 0xEB if with_floppy else 0xEE,
                 bootrom         = __import__("bootrom").build() if with_bootrom else None,     # boot ROM overlay: loads the BIOS record from the flash after every reset (gateware/bootrom.py)
             )
 
@@ -324,6 +326,7 @@ def main():
     parser.add_argument("--with-xosera",     action="store_true", help="Xosera video on the DVI Pmod, Pmod ports D and E (needs --with-6502).")
     parser.add_argument("--with-floppy",     action="store_true", help="PC floppy drive on the pmod-floppy Pmod, extension board Pmod port G (read only, docs/FLOPPY.md).")
     parser.add_argument("--with-bootrom",    action="store_true", help="Boot ROM overlay on $FF00-$FFFF: after every 6502 reset it loads the BIOS (boot firmware) from the BIOS record in the flash (tools/flash_image.py --bios) and starts it; without a record the BRAM's own vector is used (gateware/bootrom.py).")
+    parser.add_argument("--sdram-cache-words", type=int, default=2048, help="main RAM cache of the CPU bridge, in 32 bit words (a power of two, at least 2048; 0 = none): hits take 2 clocks instead of about 12 (docs/measurements.md)")
     parser.add_argument("--with-ethernet",   action="store_true", help="LiteEth MAC on one of the two RGMII PHYs.")
     parser.add_argument("--with-etherbone",  action="store_true", help="Etherbone (host access over UDP) on the same PHY.")
     parser.add_argument("--eth-phy",         default=0, type=int, choices=[0, 1], help="Ethernet PHY (0 or 1).")
@@ -375,6 +378,7 @@ def main():
         with_xosera     = args.with_xosera,
         with_floppy     = args.with_floppy,
         with_bootrom    = args.with_bootrom,
+        sdram_cache_words = args.sdram_cache_words,
         output_dir      = args.output_dir,
     )
     builder = Builder(soc, output_dir=args.output_dir, csr_csv=os.path.join(args.output_dir, "csr.csv"))

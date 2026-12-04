@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateware"))
 
 from migen import *
+from migen.sim import passive
 
 from litex.soc.interconnect import csr_bus
 from litex.soc.interconnect.csr_bus import CSRBank
@@ -65,6 +66,33 @@ class TestIRQController(unittest.TestCase):
 
 
 class TestCPUControl(unittest.TestCase):
+    def test_cache_flushed_on_every_enable_write(self):
+        """Lines go stale while the cache is off, so switching it off or on again must invalidate it."""
+        class FakeBridge:
+            cache_enable = Signal(); cache_flush = Signal(); cache_hits = Signal(32); cache_misses = Signal(32)
+        c = CPUControl()
+        c.add_cache(FakeBridge)
+        h = Harness(c)
+        flushes = []
+        @passive
+        def watch():
+            while True:
+                if (yield FakeBridge.cache_flush):
+                    flushes.append((yield FakeBridge.cache_enable))
+                yield
+        def gen():
+            for _ in range(20):
+                yield
+            yield from h.write("control", 0b00)
+            self.assertEqual((yield FakeBridge.cache_enable), 1)
+            self.assertEqual(flushes, [])
+            yield from h.write("cache_enable", 0)
+            self.assertEqual(len(flushes), 1)                     # switched off: flush
+            yield from h.write("cache_enable", 1)
+            self.assertEqual(len(flushes), 2)                     # switched on again: flush
+            self.assertEqual(flushes[-1], 1)
+        run_simulation(h, [gen(), watch()])
+
     def test_reset_hold_is_default(self):
         h = Harness(CPUControl())
         dut = h.dut

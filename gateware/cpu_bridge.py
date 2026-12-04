@@ -15,6 +15,13 @@
 # address in that clock and `done` follows in the next one, with the byte lane selected from the port's output. So the CPU needs 1 (write) or 2 (read) clocks per BRAM access instead of 5.
 # Every other region (main RAM, flash window, CSRs, ethernet buffers, local registers, device port, boot ROM overlay) keeps the slow path through DECODE. `adr` must be stable while `req` is high.
 #
+# Main RAM cache (`cache_words` > 0, direct mapped, one 32 bit word per line, tags and data in one Memory; write-through): reads of physical blocks `cache_first` .. `cache_end`-1 look
+# the word up in the clock after `req` rose; a hit completes in that clock like a BRAM read (2 clocks per access), a miss takes the slow path and fills the line on the way back.
+# A byte write that hits merges the byte into the cached word and writes the whole 32 bit word to the bus (no read-modify-write on the SDRAM); a write that misses is a plain partial
+# write and allocates nothing. Blocks outside the range (the floppy DMA buffer, the Ethernet buffers, the flash window) are never cached. The cache is invalidated (2^n clocks, the CPU runs
+# uncached meanwhile) by a 6502 reset, by `cache_flush` (host resume / step, CSR), and by a write to one of the CSR slots in `cache_flush_slots` (the SDRAM controller: whatever was read
+# before its initialisation is garbage). `cache_enable` switches it off at run time; `cache_hits` / `cache_misses` count the lookups.
+#
 # CPU address map (see docs/DESIGN.md sections 6 and 7):
 #   $E800-$EF7F  15 CSR slots of 128 bytes   -> CSRWindow (before the MMU)
 #   $EF80-$EFEF  local bridge registers      -> `local_*` port (IRQ controller, CPU control, SYSPORT shim, ...)
@@ -36,7 +43,8 @@ from csr_window import CSRWindow
 # CPUBridge ----------------------------------------------------------------------------------------
 
 class CPUBridge(LiteXModule):
-    def __init__(self, csr_base, bram_base, ram_base, flash_base, eth_base=None, with_dev=False, bootrom=None, bram_port=None):
+    def __init__(self, csr_base, bram_base, ram_base, flash_base, eth_base=None, with_dev=False, bootrom=None, bram_port=None,
+                 cache_words=0, cache_first=0x10, cache_end=0xEB, cache_flush_slots=()):
         # CPU adapter side.
         self.req   = Signal()
         self.adr   = Signal(16)
@@ -46,6 +54,10 @@ class CPUBridge(LiteXModule):
         self.done  = Signal()
         self.chain = Signal()    # with `done`: the access was a BRAM fast path access, the adapter may start the next cycle in the clock after `done` (see cpu_bridge BRAM fast path).
         self.rst   = Signal()    # 6502 reset: MMU back to the identity map.
+        self.cache_flush  = Signal()           # strobe: invalidate the main RAM cache
+        self.cache_enable = Signal(reset=1)
+        self.cache_hits   = Signal(32)
+        self.cache_misses = Signal(32)
 
         # Local registers ($EF80-$EFEF): zero-wait byte port.
         self.local_stb  = Signal()
@@ -96,6 +108,8 @@ class CPUBridge(LiteXModule):
         lane_r = Signal(2)
         mem_adr = Signal(len(mem.adr))
 
+        wr_full_r = Signal()         # a write that hit the cache: the whole word goes to the bus
+        wr_word   = Signal(32)
         self.fsm = fsm = FSM(reset_state="IDLE")
         idle = fsm.ongoing("IDLE")
         cur_adr = Signal(16)
@@ -119,9 +133,9 @@ class CPUBridge(LiteXModule):
             self.dev_we.eq(we_r),
             self.dev_din.eq(din_r),
             # Memory master: byte lane select, data replicated on all lanes.
-            mem.sel.eq(1 << lane_r),
+            mem.sel.eq(Mux(wr_full_r, 0xF, 1 << lane_r)),
             mem.adr.eq(mem_adr),
-            mem.dat_w.eq(Cat(din_r, din_r, din_r, din_r)),
+            mem.dat_w.eq(Mux(wr_full_r, wr_word, Cat(din_r, din_r, din_r, din_r))),
         ]
 
         # Physical address to bus address.
@@ -167,11 +181,72 @@ class CPUBridge(LiteXModule):
             self.comb += Case(lane_r, {i: fast_rd_dat.eq(bram_port.dat_r[8*i:8*(i + 1)]) for i in range(4)})
             self.comb += bram_port.dat_w.eq(Cat(self.dout, self.dout, self.dout, self.dout))
 
+
+        # Main RAM cache.
+        cache_rd_dat = Signal(8)
+        if cache_words:
+            assert cache_words & (cache_words - 1) == 0 and cache_words >= 2048, "the tag (18 - index bits) plus the valid bit must fit one byte lane"
+            idx_bits = cache_words.bit_length() - 1
+            tag_bits = 18 - idx_bits
+            # (plain specials, no attributes: LiteX's AutoCSR would otherwise export a Memory as a CSR memory region)
+            cmem  = Memory(40, cache_words)                           # bytes 0-3: the word, byte 4: {valid, tag}
+            cport = cmem.get_port(write_capable=True, we_granularity=8)
+            self.specials += cmem, cport
+            c_index   = Signal(idx_bits)
+            c_tag     = Signal(tag_bits)
+            cacheable = Signal()
+            self.comb += [
+                c_index.eq(phys[2:2 + idx_bits]),
+                c_tag.eq(phys[2 + idx_bits:20]),
+                cacheable.eq(~mmu.is_io & (blk >= cache_first) & (blk < cache_end) &
+                    ~(self.rom_active & ~self.we & (self.adr[8:16] == 0xFF))),
+            ]
+            # Invalidate: a counter walks over all entries and clears the valid bit.
+            flushing      = Signal()
+            flush_pending = Signal(reset=1)
+            flush_cnt     = Signal(idx_bits)
+            flush_ev      = Signal()
+            self.sync += [
+                If(flush_ev | self.cache_flush | self.rst, flush_pending.eq(1)),
+                If(flush_pending & idle & ~self.req & ~flushing,
+                    flush_pending.eq(0),
+                    flushing.eq(1),
+                    flush_cnt.eq(0),
+                ).Elif(flushing,
+                    flush_cnt.eq(flush_cnt + 1),
+                    If(flush_cnt == cache_words - 1, flushing.eq(0)),
+                ),
+            ]
+            self.comb += [
+                cport.adr.eq(Mux(flushing, flush_cnt, c_index)),
+                If(flushing,
+                    cport.we.eq(1 << 4),
+                    cport.dat_w.eq(0),
+                ),
+            ]
+            cache_on = Signal()
+            self.comb += cache_on.eq(self.cache_enable & ~flushing)
+            entry   = cport.dat_r
+            c_hit   = Signal()
+            self.comb += c_hit.eq(entry[39] & (entry[32:32 + tag_bits] == c_tag))
+            merged  = Signal(32)
+            self.comb += merged.eq(Cat(*[Mux(lane_r == i, din_r, entry[8*i:8*(i + 1)]) for i in range(4)]))
+            self.comb += Case(lane_r, {i: cache_rd_dat.eq(entry[8*i:8*(i + 1)]) for i in range(4)})
+            fill_r = Signal()
+            tag_byte = Cat(c_tag, *([Constant(0, 7 - tag_bits)] if tag_bits < 7 else []), Constant(1, 1))      # {valid, 0.., tag}
+            ev_hit, ev_miss = Signal(), Signal()
+            self.sync += [
+                If(ev_hit,  self.cache_hits.eq(self.cache_hits + 1)),
+                If(ev_miss, self.cache_misses.eq(self.cache_misses + 1)),
+            ]
+
         fsm.act("IDLE",
             If(self.req,
                 NextValue(adr_r, self.adr),
                 NextValue(we_r,  self.we),
                 NextValue(din_r, self.dout),
+                NextValue(wr_full_r, 0),
+                *([NextValue(fill_r, 0)] if cache_words else []),
                 *([If(bram_hit,
                     bram_port.adr.eq(phys[2:2 + bram_adr_bits]),
                     If(self.we,
@@ -184,10 +259,42 @@ class CPUBridge(LiteXModule):
                         NextState("FASTRD")
                     )
                 ).Else(
+                    *([If(cacheable & cache_on,
+                        NextValue(lane_r, phys[:2]),
+                        NextState("CLOOK")
+                    ).Else(
+                        NextState("DECODE")
+                    )] if cache_words else [NextState("DECODE")])
+                )] if bram_port is not None else
+                [*([If(cacheable & cache_on,
+                    NextValue(lane_r, phys[:2]),
+                    NextState("CLOOK")
+                ).Else(
                     NextState("DECODE")
-                )] if bram_port is not None else [NextState("DECODE")])
+                )] if cache_words else [NextState("DECODE")])])
             )
         )
+        if cache_words:
+            fsm.act("CLOOK",
+                If(c_hit,
+                    ev_hit.eq(1),
+                    If(we_r,
+                        cport.we.eq(1 << lane_r),
+                        cport.dat_w.eq(Cat(din_r, din_r, din_r, din_r, din_r)),
+                        NextValue(wr_word, merged),
+                        NextValue(wr_full_r, 1),
+                        NextState("DECODE")
+                    ).Else(
+                        self.done.eq(1),
+                        self.chain.eq(1),
+                        NextState("RELEASE")
+                    )
+                ).Else(
+                    ev_miss.eq(1),
+                    NextValue(fill_r, ~we_r),
+                    NextState("DECODE")
+                )
+            )
         fsm.act("FASTRD",
             self.done.eq(1),
             self.chain.eq(1),
@@ -230,6 +337,7 @@ class CPUBridge(LiteXModule):
         )
         fsm.act("CSR",
             csr.stb.eq(1),
+            *([If(we_r & Cat(*[adr_r[7:11] == slot for slot in cache_flush_slots]) != 0, flush_ev.eq(1))] if cache_words and cache_flush_slots else []),
             If(csr.ack,
                 NextValue(rdata, csr.dout),
                 NextState("DONE")
@@ -241,6 +349,10 @@ class CPUBridge(LiteXModule):
             mem.we.eq(we_r),
             If(mem.ack,
                 NextValue(rdata, lane_dat),
+                *([If(fill_r & ~flushing,
+                    cport.we.eq(0b11111),
+                    cport.dat_w.eq(Cat(mem.dat_r, tag_byte)),
+                )] if cache_words else []),
                 NextState("DONE")
             )
         )
@@ -254,4 +366,9 @@ class CPUBridge(LiteXModule):
                 NextState("IDLE")
             )
         )
-        self.comb += self.din.eq(Mux(fsm.ongoing("FASTRD"), fast_rd_dat, rdata)) if bram_port is not None else self.din.eq(rdata)
+        din_src = rdata
+        if cache_words:
+            din_src = Mux(fsm.ongoing("CLOOK"), cache_rd_dat, din_src)
+        if bram_port is not None:
+            din_src = Mux(fsm.ongoing("FASTRD"), fast_rd_dat, din_src)
+        self.comb += self.din.eq(din_src)
