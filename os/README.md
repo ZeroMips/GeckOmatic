@@ -111,6 +111,8 @@ MORE    .   HEXDUMP .   WC      .   PS      .   KILL    .   LSMEM   .   ONTTY   
 ## Overrides of upstream files
 xa runs in `os/arch/litex`, so a file there with the same relative name wins over the one in `third_party/GeckOS-V2` (`kernel/kinit.a65`, `kernel/kenv.a65`, `config.i65`, ...). `lib6502/libmem.a65` is such a copy with two fixes of the upstream `malloc` (`ldy LM_FL` without `#` and a `clc` that dropped a carry): without them a program above 2610 bytes was put behind the free rest of the first block at `$1008` and could be 45 048 bytes at most; now it runs at `$05CE` and can be 47 666 (`docs/GECKOS-MEMORY.md`). The Makefile tracks `arch/litex/lib6502/*.a65` as a dependency.
 
+More copies, for the block transfer of stream data (`GETBLK` / `PUTBLK`, `docs/measurements.md`): `kernel/streams.a65` (the two calls added at the end), `kernel/jmptbl.a65` (two more jump table entries), `kernel.i65` (their defines), `kernel/kernel.a65` (`devices.a65` moved below the ROM gap: the code behind it was full), `lib6502/libfile.a65` (`Fread` and `Fwrite` use them) and `sysapps/fs/fsfat/file.a65` (`xfread`, `xfwrite`). Every changed spot is marked `GECKOS-V2 LOCAL`. The Makefile tracks `arch/litex/sysapps/fs/fsfat/*.a65` too.
+
 ## Findings while bringing it up
 - `xa` evaluates expressions in 24 bits: `50000000/50` silently gives garbage, so `os/Makefile` passes `-DLX_TIMER_RELOAD`.
 - The GeckOS sources include `../../apps/common.a65` relative to a directory two levels below the root: the Makefile adds

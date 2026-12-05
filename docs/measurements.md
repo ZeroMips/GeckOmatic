@@ -201,3 +201,18 @@ So about 45 % of the time is the kernel entering and leaving, per byte: every `g
 ### Kernel: no MMU reload when the environment did not change (2026-12-05, simulation)
 
 `memtask2` (`os/arch/litex/kernel/kenv.a65`) reloaded MMU pages 1-11 from `envTab` on every return from the kernel to a task. It now remembers the environment whose map is loaded (`mmuEnv`) and, when the same environment continues, reloads only pages 1 and 2 (the kernel's windows `MAPSYSBUF` / `setmmu12`); pages 0 and 3 are restored as before. `mmuEnv` is invalidated wherever `envTab` or other pages change: `kgetenv` (also writes page 4), `sbrk`, `setblk` (the disk driver's window mapping), `freenv`, `inienv`; the drivers that map a window page (disk, Ethernet) restore it themselves. `rdtest c:ged` in the simulation: 277 -> 226 sample windows (-18 % cycles), same checksum; `tests/test_sim.py` and `tests/test_gkdev.py` pass except `TestRebootDevice`, which fails the same way without the change. Also invalidated in `mapenv` (found on the board: calling ROM device code maps the device's pages over the task's map, so `ged`, which uses the pages up to `$B8C3`, hung with the first version while the small `rdtest` ran). **On the i9** (`i9cache_s2`, kernel loaded with `load6502.py`, flash not touched): `rdtest c:ged` 5.02 -> 4.19 s (5.4 -> 6.5 KB/s, 4.5 KB/s before the BRAM fast path and the cache: 1.44x in total), `ged` start 3.99 -> 3.39 s, `ls c:` 3.98 -> 3.28 s; a `ged` edit/save/`cat` session gives the right file.
+
+### Block transfer for stream I/O: `GETBLK` / `PUTBLK` (2026-12-05)
+
+After the MMU skip the profile still showed two kernel calls per file byte: `Fread` called `GETC` per byte, and the `fsfat` daemon called `PUTC` per byte (plus its own per byte bookkeeping of the 32 bit file position). New kernel calls (`os/arch/litex/kernel/streams.a65`, jump table entries `OSA2KERNEL+$6f` / `+$72`, defined in `os/arch/litex/kernel.i65`) move up to 63 bytes (the stream ring) between a stream and the caller's `PCBUF` in one call; `Fread`/`Fwrite` (`lib6502/libfile.a65`) and the daemon's `xfread`/`xfwrite` (`sysapps/fs/fsfat/file.a65`) use them, with the bookkeeping per chunk. `devices.a65` moved below the ROM gap (`kernel/kernel.a65`), the code behind it was full.
+
+| `rdtest c:ged` (27911 bytes) | before (MMU skip) | with block transfer |
+|---|---|---|
+| simulation, sample windows (cycles) | 226 | 79 (2.9x fewer) |
+| i9 (`i9full_s2`, OS loaded into RAM) | 4.19 s, 6.5 KB/s | **1.72 s, 15.9 KB/s** |
+| `ged` start to screen | 3.4 s | 2.1 s (loading a file into the editor: 10.4 -> 3.6 s) |
+| `ls c:` | 3.3 s | 1.7 s |
+
+Same checksum `4cfddc46` on the board and in the simulation; `wrtest` (write 3 x 1000 bytes, read back) gives equal sums on both; a `ged` edit/save/`cat` session works. `tests/test_sim.py` + `tests/test_gkdev.py`: 19 passed, 1 failed (`TestRebootDevice`, fails without the change too). In total 6.6x over the first measurement (2.4 KB/s, before the BRAM fast path and the cache).
+
+Caveat for programs: `Fread` and `Fwrite` now use `PCBUF` (`$0200-$02FF`) as a transfer buffer, so its content does not survive a call (it never was safe to rely on: `Fopen`, `FORK`, `SEND` and `DEVCMD` use it too). A task with several threads must not use `PCBUF` in one thread while another reads or writes a file.
