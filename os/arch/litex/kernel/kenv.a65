@@ -639,7 +639,11 @@ error	rts
 	bcc read
 	ldy #<-1	; envTab changes: memtask2 must reload the map
 	sty mmuEnv
-	clc
+	cmp #TE_MMU_LEN*16+1	; more than the 12 blocks an environment can map: refuse (C=1) instead of writing a 13th
+	bcc sbok		; block number behind the end of the env's MMU table (it overwrote TE_RAMLEN and hung the system)
+	sec
+	jmp memtask
+sbok	clc
 	adc #15
 	lsr
 	lsr

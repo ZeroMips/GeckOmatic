@@ -145,9 +145,9 @@ class Console:
             c = c.decode(errors="replace").replace("\0", "")
             if self.sample:
                 self.pend += c
-                self.trace += re.findall(r"(?:[AST]|HB)6502 [^\n]*\n", self.pend)
-                self.pend = re.sub(r"(?:[AST]|HB)6502 [^\n]*\n", "", self.pend)
-                m = re.search(r"(?:[AST]|HB?)?(6(5(0(2( [^\n]*)?)?)?)?)?$", self.pend)      # keep a trace line that is still arriving
+                self.trace += re.findall(r"[A-Z]{1,3}6502 [^\n]*\n", self.pend)
+                self.pend = re.sub(r"[A-Z]{1,3}6502 [^\n]*\n", "", self.pend)
+                m = re.search(r"(?:[A-Z]{1,3}(?:6(?:5(?:0(?:2(?: [^\n]*)?)?)?)?)?)?$", self.pend)      # keep a trace line that is still arriving
                 c, self.pend = (self.pend[:m.start()], self.pend[m.start():]) if m else (self.pend, "")
                 if c:
                     self.text += c
@@ -215,7 +215,7 @@ def main():
         return
 
     con = Console()
-    con.sample = bool(args.trace_sample)
+    con.sample = bool(args.trace_sample or args.trace_adr)
     status = 0
     try:
         t = time.time()

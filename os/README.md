@@ -108,6 +108,9 @@ MORE    .   HEXDUMP .   WC      .   PS      .   KILL    .   LSMEM   .   ONTTY   
 5. **UART transmit throughput** and long-run behaviour (preemption with several tasks) are not measured.
 6. **CSR byte rules** (read byte 0 first, write byte 3 last) must be kept in every later driver.
 
+## Overrides of upstream files
+xa runs in `os/arch/litex`, so a file there with the same relative name wins over the one in `third_party/GeckOS-V2` (`kernel/kinit.a65`, `kernel/kenv.a65`, `config.i65`, ...). `lib6502/libmem.a65` is such a copy with two fixes of the upstream `malloc` (`ldy LM_FL` without `#` and a `clc` that dropped a carry): without them a program above 2610 bytes was put behind the free rest of the first block at `$1008` and could be 45 048 bytes at most; now it runs at `$05CE` and can be 47 666 (`docs/GECKOS-MEMORY.md`). The Makefile tracks `arch/litex/lib6502/*.a65` as a dependency.
+
 ## Findings while bringing it up
 - `xa` evaluates expressions in 24 bits: `50000000/50` silently gives garbage, so `os/Makefile` passes `-DLX_TIMER_RELOAD`.
 - The GeckOS sources include `../../apps/common.a65` relative to a directory two levels below the root: the Makefile adds

@@ -95,7 +95,7 @@ $(OUT)/csr.i65: $(CSR_CSV) | $(OUT)
 $(OUT)/seg14.i65: $(TOOLS)/seg14.py | $(OUT)
 	python3 $< > $@
 
-SRCS = $(wildcard $(ARCH)/*.i65 $(ARCH)/kernel/*.a65 $(ARCH)/devices/*.a65) $(OUT)/csr.i65 $(OUT)/seg14.i65
+SRCS = $(wildcard $(ARCH)/*.i65 $(ARCH)/kernel/*.a65 $(ARCH)/devices/*.a65 $(ARCH)/lib6502/*.a65) $(OUT)/csr.i65 $(OUT)/seg14.i65
 
 # xa runs in the arch directory so that its files override the ones of GeckOS (kernel/kinit.a65, config.i65, ...)
 $(OUT)/lxkernel.o65: $(ARCH)/lxkernel.a65 $(SRCS)

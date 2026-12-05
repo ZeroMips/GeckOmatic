@@ -56,7 +56,7 @@ The scheduler writes the 12 bytes into the MMU registers `$EFF0-$EFFB` when it s
 ```
 CPU          physical   what
 $0000-$0FFF  $17000     block 0: zero page, stack, PCBUF, lib data, start of the heap   (section 5)
-$1000-$1FFF  $16000     heap: the program starts at $1008 (section 6)
+$1000-$1FFF  $16000     heap: the program starts at $05CE in the first block and continues here (section 6)
 $2000-$2FFF  $15000     heap
 $3000-$3FFF  $14000     heap  (inferred from the allocation order: the halted map showed the system page here, the kernel's `mempage` 3 window)
 $4000-$4FFF  $13000     heap
@@ -94,7 +94,7 @@ A system call goes through `memsys`: it saves the registers, maps the system pag
 | `$0300-$033F` | 64 B | **`zmem`**, the zero-page owner table: byte `n` = owner of zero-page bytes `4n..4n+3` (`0` free, `$FF` blocked, otherwise task id + 1). Units 0-15 (`$00-$3F`) are blocked, `ged` held units 16-23 (`$40-$5F`) as owner `$39` | [board] |
 | `$0340-$03FF` | 192 B | the library's other data: loader variables (`header` at `$0348`, `memory`, `textm`, `datam`, `bssd`, `zerod` ...) | [board] `lxlib.lab` |
 | `$0400-$05C5` | 446 B | **the task structure of lib6502** (`LT_SLEN`, a heap block of its own: header at `$0400`, data from `$0408`): signal handler table (12), thread count, initial stack, the file table with 16 modes + 16 read streams + 16 write streams, the current directory (64), the command line (128) and the environment list (192) | [board] heap chain, [src] `libdef.a65` |
-| `$05C6-$0FFF` | 2610 B | the **rest of the first block**: a free heap chunk (`Memstart = $0400`, `Memend = $1000`) | [board] |
+| `$05C6-$0FFF` | 2610 B | the **rest of the first block**: a free heap chunk (`Memstart = $0400`, `Memend = $1000`); the program is placed here and extends the chunk (section 6) | [board] |
 
 The same *addresses* in the **kernel's** view (the system page, BRAM block 0) hold the kernel's tables, a different physical block that no task sees: kernel zero-page variables `$00-$AF` (`MEMVAL $0C`, `MEMFRE $2C`, `SEMOWN`, `DZ` ...), `Xenv $0300`, `taskTab $0310`, `taskTab2 $03E2`, `threadTab $04B4`, `envTab $0535`, the streams `STRM $0613`, `DEVTAB $0691`. **[board]** `lxkernel.lab`
 
@@ -109,18 +109,18 @@ Everything a task allocates, **including the program itself**, comes from one he
 
 Where the block lands follows from first-fit **[board]**:
 
-- A program of at most **2610 bytes** fits into the free chunk behind the task structure and runs at `$05CE` (the `lsmem` command: 1627 bytes). **[board]** `lsmem` shows 1627 and 446 byte blocks and 975 free bytes for its own task.
-- **Every bigger program is placed at `$1008`**: the hole is too small, so the allocator takes the end of the heap, which starts at the next block boundary. **The 2610 bytes of the hole stay unused for the whole run.** `ged` (43 196 bytes) occupied `$1008-$B8C3`; its first bytes are `crt0`'s `_start` (`sta $46; sty $47; lda #$C4; sta $40; lda #$B8; sta $41 ...`: the argument pointer into `rc6/rc7`, the soft stack top `$B8C4` into `rc0/rc1`). The 1 KB soft stack is the last kilobyte of the program block and grows downwards; the next free chunk (1844 bytes, `$B8CC-$BFFF`) is the rounding up to whole blocks.
+- The free chunk behind the task structure is the **rest of the first block** (2610 bytes at `$05C6`). A program that fits into it runs at `$05CE` (`lsmem`: 1627 bytes); a bigger one is put there too, **and the block is extended** with `SBRK` (the kernel adds the 4 KB blocks behind it), so the program runs at **`$05CE`** and the hole is not lost. `ged` (43 196 bytes) occupies `$05CE-$B889`, its soft stack top is at the end. **[board]** (2026-12-05)
+- **History:** until 2026-12-05 every program above 2610 bytes was put at `$1008` and the 2610 bytes stayed unused. Cause: two bugs in the upstream `lib6502/libmem.a65` (`malloc`, the path for "no block is big enough, the last one is free"): `ldy LM_FL` loads Y from zero page address 7 instead of the constant 7 (the flag test then always saw a used block and the free last block was never extended), and a `clc` before the high byte addition threw away the carry (the size asked from `SBRK` was one page too small and `malloc` asked again for ever). Both are fixed in our copy `os/arch/litex/lib6502/libmem.a65`, which overrides the upstream file through the include order (xa runs in `os/arch/litex`); the kernel's `sbrk` also refuses requests above 12 blocks now (it wrote a 13th block number behind the environment's table).
 
 ## 7 Limits
 
-- **The size of one program** (text + data + bss + soft stack) is at most **`$C000 - $1008 = 45 048` bytes**. **[board]** A program of 45 000 bytes loads and runs, one of 45 100 bytes is refused at once with `OUT OF MEMORY` (`E_NOMEM`, -4); 45 470, 46 470 and larger are refused the same way, and so was the 25000 byte `ged` buffer build (46 180). The loader asks `SBRK` for a 13th block, which does not exist. (How exactly the kernel refuses is not examined; the refusal is clean.)
-- That is **all of the memory a task can have**: 47 104 bytes of heap minus the 446 + 8 bytes of the task structure and the unusable 2610 byte hole, minus whatever the program `malloc`s at run time (open files, `gk_*` buffers). A large buffer therefore belongs in the bss and counts against the same 45 KB; **there is no way to get more than 12 blocks** (`TE_MMU_LEN`) in this kernel.
+- **The size of one program** (text + data + bss + soft stack) is at most **`$C000 - $05CE = 47 666` bytes**. **[board]** (2026-12-05) A program of 47 660 bytes loads and runs, one of 47 700 bytes is refused at once with `OUT OF MEMORY` (`E_NOMEM`, -4). (Before the `libmem` fixes: 45 048 bytes, from `$1008`.) The simulation's smaller RAM pool refuses earlier: the board is the reference.
+- That is **all of the memory a task can have**: 48 KB (12 blocks) minus the 446 + 8 bytes of the task structure and its 8 byte header and the `$0400` start of the heap, minus whatever the program `malloc`s at run time (open files, `gk_*` buffers). A large buffer therefore belongs in the bss and counts against the same 47 KB; **there is no way to get more than 12 blocks** (`TE_MMU_LEN`) in this kernel without an mmap-style API (a per-environment pool of extra blocks and a call that maps one into a window page, the shape of the GeckOS-NG "mapped buffer").
 - The **stack** is the 6502's single page (`$0100`): deep call chains do not fit; C data goes on the soft stack in the program's bss (`__gk_stack_size`, 1 KB default). **[src]**
 - **Zero page**: 192 bytes for all programs of the system together are shared out of the per-task `zmem`; each task has its own page, so a C program has all but its own 32 bytes (6-8 units) free. **[src]**
 - **No protection**: the 6502 can write every block in its map, and the unused entries of the 12 point at the kernel's top BRAM block (section 4). **[src]**
 - **The running system uses 44 KB** of the pool at the prompt (7 BRAM blocks and `$18-$1B`). **[board]**
-- To go beyond 45 KB per program the kernel API has to change: the `GeckOS-NG` buffer design (map blocks into the task on demand, zero copy between tasks) is the right shape for it.
+- To go beyond 47 KB per program the kernel API has to change: the `GeckOS-NG` buffer design (map blocks into the task on demand, zero copy between tasks) is the right shape for it.
 
 ## 8 Tools
 
