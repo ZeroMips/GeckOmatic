@@ -185,3 +185,19 @@ Direct mapped cache in front of the SDRAM in the CPU bridge (`--sdram-cache-word
 Finding: the gain is only 1.2x end to end although 99.7 % of the SDRAM accesses hit. A run is about 4.56 M SDRAM accesses; each saves about 12 clocks, 55 M clocks = 1.0 s, which is exactly the difference. So SDRAM was about 17 % of the time after the BRAM fast path, not the 60 % the (short) bus trace windows suggested. The rest is about 80 M 6502 cycles at about 3 clocks each, all in BRAM: roughly 3000 cycles per byte read, far more than a 1 MHz 6502 needs for the same file, so the time goes into the kernel/IPC path or waiting loops, not into the memory system. The next lever is therefore in the software (where those cycles go), not in the bridge.
 
 Switching the cache off and on again while GeckOS runs hung the kernel (stale lines after uncached writes); fixed by the flush on every `cache_enable` write (test `test_cache_flushed_on_every_enable_write`, not yet in a bitstream: the loaded one still has the bug, the cache stays on by default so normal use is not affected).
+
+## Where the 6502 cycles go: statistical profile of `rdtest` in the simulation (2026-12-05)
+
+`tools/gkrun.py --trace-sample 18` logs 256 accesses out of every 2^18 (the simulation runs the same gateware, so the 6502 cycle sequence is the board's), `tools/gkprofile.py` maps them to routines. `rdtest c:ged` (27911 bytes, checksum equal to the board's) is about 72 M accesses, 2600 cycles per byte:
+
+| routine (kernel, `os/arch/litex/kernel/kenv.a65`) | share of all cycles |
+|---|---|
+| `tm1`: the 11-entry MMU reload loop of `memtask2` (return from the kernel to a task) | 20.7 % |
+| `msys`, `memtask2`, `mt2`, `memsys`, `enmem`: kernel entry and exit | 8.2 + 5.7 + 4.7 + 2.6 + 3.0 % |
+| `putc`, `getc`, `ssok`, `teststd`, `setstream`: the per-byte stream calls | about 11 % |
+
+So about 45 % of the time is the kernel entering and leaving, per byte: every `getc`/`putc` is a system call, and every return to a task reloads all 11 MMU entries from `envTab` (about 210 cycles), although a system call only changes entries 0 and 3. The memory system (BRAM fast path, SDRAM cache) is not the limit any more. Levers: skip the reload when the environment did not change (the kernel changes entries 1/2/4 itself in a few places, see `kenv.a65` lines 80, 145, 151, 292, 568, so those must be reloaded or invalidated), and fewer calls per byte (block transfers; this is what Andre's GeckOS-NG Buffers draft proposes).
+
+### Kernel: no MMU reload when the environment did not change (2026-12-05, simulation)
+
+`memtask2` (`os/arch/litex/kernel/kenv.a65`) reloaded MMU pages 1-11 from `envTab` on every return from the kernel to a task. It now remembers the environment whose map is loaded (`mmuEnv`) and, when the same environment continues, reloads only pages 1 and 2 (the kernel's windows `MAPSYSBUF` / `setmmu12`); pages 0 and 3 are restored as before. `mmuEnv` is invalidated wherever `envTab` or other pages change: `kgetenv` (also writes page 4), `sbrk`, `setblk` (the disk driver's window mapping), `freenv`, `inienv`; the drivers that map a window page (disk, Ethernet) restore it themselves. `rdtest c:ged` in the simulation: 277 -> 226 sample windows (-18 % cycles), same checksum; `tests/test_sim.py` and `tests/test_gkdev.py` pass except `TestRebootDevice`, which fails the same way without the change. Also invalidated in `mapenv` (found on the board: calling ROM device code maps the device's pages over the task's map, so `ged`, which uses the pages up to `$B8C3`, hung with the first version while the small `rdtest` ran). **On the i9** (`i9cache_s2`, kernel loaded with `load6502.py`, flash not touched): `rdtest c:ged` 5.02 -> 4.19 s (5.4 -> 6.5 KB/s, 4.5 KB/s before the BRAM fast path and the cache: 1.44x in total), `ged` start 3.99 -> 3.39 s, `ls c:` 3.98 -> 3.28 s; a `ged` edit/save/`cat` session gives the right file.

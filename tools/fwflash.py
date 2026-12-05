@@ -35,6 +35,7 @@ def main():
     ap.add_argument("--host", default="localhost")
     ap.add_argument("--port", type=int, default=1234)
     ap.add_argument("--log", default="build/logs/console.log")
+    ap.add_argument("--baud", type=int, default=1000000, help="baud rate of the litex_server UART (the upload is paced for it)")
     ap.add_argument("image")
     args = ap.parse_args()
 
@@ -107,7 +108,16 @@ def main():
         t0 = time.time()
         for i in range(0, len(words), 255):
             bus.write(base + 4 * i, words[i:i + 255])
-        bus.read(base, 1)
+        # The writes return as soon as litex_server has them, long before the serial line has carried them (1 Mbaud = about 100 KB/s): a read
+        # in that time times out and leaves the UARTBone link out of step (short or shifted answers afterwards). Wait for the line, then check the last word.
+        time.sleep(max(0.0, t0 + len(data) * 11.5 / args.baud - time.time()))
+        for _ in range(30):
+            last = bus.read(base + 4 * (len(words) - 1))
+            if last == words[-1]:
+                break
+            time.sleep(1)
+        else:
+            raise SystemExit("the upload did not arrive in main RAM (last word %r, expected %#x)" % (last, words[-1]))
         print("uploaded %d bytes in %.1fs, host CRC-32 %08x" % (len(data), time.time() - t0, crc), flush=True)
         out = command("crc %x %x" % (PHYS_BUF, len(data)), "litex>", 120)
         got = [l.strip() for l in out.replace("\r", "").split("\n") if len(l.strip()) == 8 and all(c in "0123456789abcdef" for c in l.strip())]

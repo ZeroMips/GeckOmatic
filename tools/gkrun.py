@@ -34,13 +34,16 @@ OSDIR = os.path.join(WORK, "os")
 GATEWARE = VSIM = SIM_ARGS = FLOPPY = None
 
 
-def select_sim(trace_adr, floppy=None):
+def select_sim(trace_adr, floppy=None, trace_sample=0):
     """The normal simulator, or (with --trace-adr) a separate build that logs every access to the given CPU addresses; with --floppy one that has the floppy drive model (a separate build per disk format:
     the image is only the initial content of the model's memory region, gkrun replaces it before every run)."""
     global SIM, GATEWARE, VSIM, SIM_ARGS, FLOPPY, OSDIR
     FLOPPY = None
     name = "sim_trace" if trace_adr else "sim"
     SIM_ARGS = (["--trace"] + [x for a in trace_adr for x in ("--trace-adr", a)]) if trace_adr else []
+    if trace_sample:
+        name = "sim_sample%d" % trace_sample
+        SIM_ARGS = ["--trace", "--trace-sample", str(trace_sample)]
     if floppy:
         data = open(floppy, "rb").read()
         kb = 1440 if len(data) > 800 * 1024 else 720
@@ -129,6 +132,9 @@ class Console:
         os.set_blocking(self.p.stdout.fileno(), False)
         self.text = ""
         self.last = time.time()
+        self.sample = False      # with --trace-sample: lines "A6502 ..." / "S6502 ..." are split off into self.trace
+        self.trace = []
+        self.pend = ""
 
     def pump(self):
         try:
@@ -136,7 +142,18 @@ class Console:
         except BlockingIOError:
             c = None
         if c:
-            self.text += c.decode(errors="replace").replace("\0", "")
+            c = c.decode(errors="replace").replace("\0", "")
+            if self.sample:
+                self.pend += c
+                self.trace += re.findall(r"(?:[AST]|HB)6502 [^\n]*\n", self.pend)
+                self.pend = re.sub(r"(?:[AST]|HB)6502 [^\n]*\n", "", self.pend)
+                m = re.search(r"(?:[AST]|HB?)?(6(5(0(2( [^\n]*)?)?)?)?)?$", self.pend)      # keep a trace line that is still arriving
+                c, self.pend = (self.pend[:m.start()], self.pend[m.start():]) if m else (self.pend, "")
+                if c:
+                    self.text += c
+                    self.last = time.time()
+                return bool(c)
+            self.text += c
             self.last = time.time()
             return True
         if self.p.poll() is not None:
@@ -155,6 +172,7 @@ class Console:
         return None
 
     def type(self, line):
+        self.trace.append("CMD %s\n" % line)      # marks where in the trace (--trace-sample) the command starts
         self.p.stdin.write(line.encode() + b"\r")
         self.p.stdin.flush()
 
@@ -176,8 +194,10 @@ def main():
     ap.add_argument("--floppy", metavar="IMG", help="a floppy disk image (1.44 MB HD or 720 KB DD, e.g. tools/mkfloppy.py) for the simulated floppy drive: GeckOS drive d: (try `ls d:`)")
     ap.add_argument("--rebuild-sim", action="store_true", help="regenerate and recompile the simulator")
     ap.add_argument("--trace-adr", action="append", default=[], metavar="ADDR", help="debugging: log every access to this CPU address (a separate simulator build; lines `A6502 <adr> <R|W> <data>`)")
+    ap.add_argument("--trace-sample", type=int, default=0, metavar="K", help="profiling: log 256 6502 accesses out of every 2**K (a separate simulator build); the whole console text, trace lines included, goes to --log")
+    ap.add_argument("--log", metavar="FILE", help="write the whole console text of the run to this file")
     args = ap.parse_args()
-    select_sim(args.trace_adr, args.floppy)
+    select_sim(args.trace_adr, args.floppy, args.trace_sample)
 
     ensure_sim(args.rebuild_sim)
     files = build_programs(args.sources)
@@ -195,6 +215,7 @@ def main():
         return
 
     con = Console()
+    con.sample = bool(args.trace_sample)
     status = 0
     try:
         t = time.time()
@@ -226,6 +247,8 @@ def main():
                 break
     finally:
         con.stop()
+        if args.log:
+            open(args.log, "w").write(con.text + "".join(con.trace))
     sys.exit(status)
 
 

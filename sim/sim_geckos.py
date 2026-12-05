@@ -72,7 +72,7 @@ class SimGeckOS(SoCCore):
     csr_map = dict(CSR_PAGES)  # Pinned CSR pages: the 6502 slots.
     csr_map["floppy"] = csr_map.pop("ddrphy")     # the 6502 reaches CSR slots 0-14 only (the floppy's page 22 is host-only): the simulation has no DDR3 PHY, its slot 4 is free (the i9 target does the same)
 
-    def __init__(self, firmware, sys_clk_freq=int(50e6), flash_contents=None, trace=False, trace_all=0, ram_contents=None, trace_adr=(), host_bridge=False, bus_trace_depth=1024, with_ethernet=False, eth_tx_buffer=False, with_xosera=False, output_dir="build/sim_geckos", dump_frames=None, dump_vram=None, floppy_image=None, bootrom=None, sdram_cache_words=2048):
+    def __init__(self, firmware, sys_clk_freq=int(50e6), flash_contents=None, trace=False, trace_all=0, trace_sample=0, ram_contents=None, trace_adr=(), host_bridge=False, bus_trace_depth=1024, with_ethernet=False, eth_tx_buffer=False, with_xosera=False, output_dir="build/sim_geckos", dump_frames=None, dump_vram=None, floppy_image=None, bootrom=None, sdram_cache_words=2048):
         platform = Platform()
         self.crg = CRG(platform, with_pix=with_xosera)
         SoCCore.__init__(self, platform, sys_clk_freq,
@@ -173,6 +173,15 @@ class SimGeckOS(SoCCore):
                 self.sync += If(b.done & (n < trace_all),
                     n.eq(n + 1),
                     Display("A6502 %04x %s %02x", b.adr, rw, dat))
+            if trace_sample:
+                # a sample of the access stream for profiling a long run: the first 256 accesses of every 2**trace_sample accesses (lines "A6502 ..." as above, "S6502 <window>" before each window)
+                ns  = Signal(32)
+                win = Signal(32)
+                self.comb += win.eq(ns[trace_sample:])
+                self.sync += If(b.done,
+                    ns.eq(ns + 1),
+                    If(ns[:trace_sample] == 0, Display("S6502 %d", win)),
+                    If(ns[8:trace_sample] == 0, Display("A6502 %04x %s %02x", b.adr, rw, dat)))
             if with_xosera:
                 # one line per Xosera host bus access: at the read sample point (and at the end of the CS time for writes)
                 h = self.xosera.host
@@ -193,6 +202,7 @@ def main():
     parser.add_argument("--output-dir", default="build/sim_geckos")
     parser.add_argument("--trace", action="store_true", help="Log 6502 I/O accesses and a heartbeat ($display).")
     parser.add_argument("--trace-all", type=int, default=0, metavar="N", help="With --trace: log the first N 6502 accesses.")
+    parser.add_argument("--trace-sample", type=int, default=0, metavar="K", help="With --trace: log 256 accesses out of every 2**K (a statistical profile of a long run).")
     parser.add_argument("--trace-adr", action="append", default=[], type=lambda x: int(x, 0), metavar="ADDR",
                         help="With --trace: log every access to this CPU address (repeatable).")
     parser.add_argument("--host-bridge", action="store_true", help="Crossover UART + UARTBone on --tcp-port, the 6502 stays in reset "
@@ -233,7 +243,7 @@ def main():
         bootrom_img = bootrom_module.build(window=0)              # the flash stand-in is 64 KB: the record is at its start
         if args.bios_record:
             flash = open(args.bios_record, "rb").read()
-    soc = SimGeckOS(firmware, flash_contents=to_words(flash) if len(flash) else None, trace=args.trace, trace_all=args.trace_all,
+    soc = SimGeckOS(firmware, flash_contents=to_words(flash) if len(flash) else None, trace=args.trace, trace_all=args.trace_all, trace_sample=args.trace_sample,
                     ram_contents=to_words(bytes(ram)), trace_adr=args.trace_adr, host_bridge=args.host_bridge, with_ethernet=args.with_ethernet, eth_tx_buffer=args.eth_tx_buffer,
                     with_xosera=args.with_xosera, output_dir=args.output_dir,
                     dump_frames=tuple(int(v) for v in args.dump_frames.split(":")) if args.dump_frames else None,

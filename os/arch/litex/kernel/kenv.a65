@@ -158,6 +158,7 @@ setmmu12 .(
 	sta actThread
 	sta actTask
 	sta actEnv
+	sta mmuEnv
 	lda #1
 	sta Syscnt
 	;clc
@@ -280,6 +281,8 @@ push	.(
 	beq system
 	rts
 system	pha
+	lda #<-1	; maps a page of the system environment over the task's map (ROM device code): memtask2 must reload
+	sta mmuEnv
 	tya
 	lsr
 	lsr
@@ -323,16 +326,20 @@ SR      .byt 0
 ADR     .word 0
 SSP     .byt 0
 mmu	.byt 0
+&mmuEnv	.byt $ff	; environment whose map is loaded in MMU pages 1..TE_MMU_LEN-1, $ff = none/unknown (see memtask2)
 	.text
 
 &&memtask2 
 	  php
           sei
           dec Syscnt     ; back to thread?
-          bne mtask      ; no then end
-
+          beq mt0
+          jmp mtask      ; no then end
+mt0
 	  bit adev
-	  bpl mtask
+	  bmi mt1
+	  jmp mtask
+mt1
 
           sty YR         ; otherwise set thread env
           stx XR
@@ -347,7 +354,19 @@ mmu	.byt 0
           stx SSP	 ; save all regs
 
           ldy actEnv
-
+	  cpy mmuEnv
+	  bne tmfull
+	  cpy #<-1
+	  beq tmfull
+	  ; the same environment is still loaded: a system call only changes pages 0 and 3 (restored below)
+	  ; and the kernel's windows onto the task (MAPSYSBUF, setmmu12: pages 1 and 2). Everything that
+	  ; changes envTab or other pages invalidates mmuEnv (kgetenv, sbrk, setblk, freenv).
+	  lda envTab+TE_MMU+1,y
+	  sta MMU+1
+	  lda envTab+TE_MMU+2,y
+	  sta MMU+2
+	  jmp tmdone
+tmfull    sty mmuEnv
           ldx #1
 tm1       lda envTab+TE_MMU+1,y
           sta MMU,x
@@ -355,7 +374,7 @@ tm1       lda envTab+TE_MMU+1,y
           inx
           cpx #TE_MMU_LEN
           bcc tm1
-
+tmdone
           ldy actThread
 	  ldx threadTab + TH_SP,y
           txs
@@ -457,6 +476,8 @@ gdiv3	.byt 0
 &&kgetenv .(
 	sta gdiv	; number of 256-byte blocks as RAM from lo of mem
 	sty gdiv2	; number of shared 256-byte blocks from top of mem
+	lda #<-1	; changes MMU page 4 and envTab: memtask2 must reload the map
+	sta mmuEnv
 	; ---------------------------
 	; find entry in envTab
 	ldx #0
@@ -590,6 +611,8 @@ end	sec
 	.)
 
 &&freenv .(
+	lda #<-1	; envTab changes: memtask2 must reload the map
+	sta mmuEnv
 	stx gdiv
 	lda envTab + TE_NTASKS,x
 	sec
@@ -614,6 +637,8 @@ error	rts
 &&sbrk	.(
 	jsr memsys
 	bcc read
+	ldy #<-1	; envTab changes: memtask2 must reload the map
+	sty mmuEnv
 	clc
 	adc #15
 	lsr
@@ -688,6 +713,8 @@ read	ldx actEnv
 	tay
 	pla
 	sta envTab + TE_MMU,y
+	lda #<-1	; envTab changes: memtask2 must reload the map
+	sta mmuEnv
 	clc
 indexerr
 	jmp memtask
