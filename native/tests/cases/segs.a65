@@ -1,0 +1,27 @@
+; segments, relocation of words and bytes, high/low bytes, expressions
+	.text
+main	lda #<msg
+	ldy #>msg
+	jsr sub
+	lda msg+1,y
+	sta bssv
+	lda zv
+	sta zv+1
+	lda (zv),y
+	rts
+sub	ldx #0
+loop	lda msg,x
+	beq out
+	inx
+	bne loop
+out	rts
+	.data
+msg	.asc "Hello, world", 13, 10, 0
+tab	.word main, sub, msg, tab+2, $1234, msg-tab
+	.byt <msg, >msg, <main, >sub, 1+2*3, (1+2)*3, 10/3, 7&3, 7|8, 7^2, 1<<4, 256>>2
+	.byt "a", 'b', "\"", '"', "x\\y"
+	.zero
+zv	.dsb 2
+	.bss
+bssv	.dsb 1
+big	.dsb 300

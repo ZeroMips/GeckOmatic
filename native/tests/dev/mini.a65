@@ -1,0 +1,21 @@
+; a small program for the first run of gkpp / gkasm on the 6502: #define, a macro, a block, data
+#define STDOUT $fe
+#define fputc LIB6502+9
+	.macro puts_s lab
+	ldy #0
+l\@	lda \lab,y
+	beq e\@
+	ldx #STDOUT
+	sec
+	jsr fputc
+	iny
+	bne l\@
+e\@
+	.endmacro
+	.text
+main	.(
+	puts_s msg
+	rts
+	.data
+msg	.asc "The native assembler works", 13, 10, 0
+	.)

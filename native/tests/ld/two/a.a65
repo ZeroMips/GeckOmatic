@@ -1,0 +1,19 @@
+#include "lib6502.i65"
+	.text
+main	lda #<msg
+	ldy #>msg
+	jsr puts
+	lda counter
+	sta zcnt
+	lda zcnt,x
+	inc counter
+	ldx #STDOUT
+	jsr fputc
+	jmp (vec)
+	rts
+vec	.word puts, msg+2, main
+	.data
+local	.byt 1,2,3
+ptr	.word msg, local, counter
+	.bss
+counter	.dsb 2

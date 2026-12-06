@@ -1,0 +1,10 @@
+; first of two files linked on the 6502: calls puts of lk_b
+#define STDOUT $fe
+#define fputc LIB6502+9
+	.text
+main	lda #<msg
+	ldy #>msg
+	jsr puts
+	rts
+	.data
+msg	.asc "Linked on the device", 13, 10, 0

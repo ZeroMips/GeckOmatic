@@ -1,0 +1,18 @@
+#define STDOUT $fe
+#define fputc LIB6502+9
+	.text
+puts	.(
+	sta ptr
+	sty ptr+1
+	ldy #0
+l0	lda (ptr),y
+	beq done
+	ldx #STDOUT
+	sec
+	jsr fputc
+	iny
+	bne l0
+done	rts
+	.)
+	.zero
+ptr	.dsb 2

@@ -199,13 +199,23 @@ $(OUT)/bin/slipmind: $(wildcard $(GECKOS)/sysapps/slipd/*.a65) $(GECKOS)/sysapps
 
 # FAT floppy image (mtools) with the programs, loaded at physical address DISK_ADDR. EXTRA_DISK_FILES: more files for the disk (the programs of tools/gkrun.py, docs/GECKOS-DEV.md).
 EXTRA_DISK_FILES ?=
-$(OUT)/disk.img: $(foreach a,$(APPS),$(OUT)/bin/$(a)) $(EXTRA_DISK_FILES)
+# LX_NATIVE=1: the native preprocessor, assembler and linker (native/, docs/PLAN-native-asm.md) on the disk too: gkpp, gkasm, gkld (about 120 KB of the 360 KB)
+# and the include files of the SDK assembly (lib6502.i65, kdefs.i65, inet.i65: the symlink lib6502.i65 is copied as a file). The tools are C programs,
+# so this needs llvm-mos (`source env.sh`); off by default.
+LX_NATIVE      ?=
+NATIVE_APPS     = $(if $(LX_NATIVE),gkpp gkasm gkld)
+NATIVE_INCS     = lib6502.i65 kdefs.i65 inet.i65
+NATIVE_SRCS     = $(wildcard ../native/Makefile ../native/gkpp/*.[ch] ../native/gkasm/*.[ch] ../native/gkld/*.[ch])
+$(foreach a,gkpp gkasm gkld,$(OUT)/native/$(a)): $(NATIVE_SRCS)
+	$(MAKE) -C ../native gk OUT=$(OUT)/native
+$(OUT)/disk.img: $(foreach a,$(APPS),$(OUT)/bin/$(a)) $(foreach a,$(NATIVE_APPS),$(OUT)/native/$(a)) $(EXTRA_DISK_FILES)
 	rm -f $@
 	mformat -C -i $@ -f $(DISK_FORMAT) -v GECKOS ::
 	mcopy -i $@ $(foreach a,$(APPS),$(OUT)/bin/$(a)) ::
 	printf 'GECKOS 6502\r\n' > $(OUT)/board.txt
 	mcopy -i $@ $(OUT)/board.txt $(GECKOS)/tests/sample.bat ::
 	$(if $(EXTRA_DISK_FILES),mcopy -i $@ $(EXTRA_DISK_FILES) ::)
+	$(if $(NATIVE_APPS),mcopy -i $@ $(foreach a,$(NATIVE_APPS),$(OUT)/native/$(a)) $(foreach i,$(NATIVE_INCS),$(GECKOS)/include/$(i)) ::)
 
 # What to load where: physical = CPU address (identity map after reset). The kernel image carries the reset vector.
 # With the lsh shell the disk image is loaded too (physical address, main RAM).

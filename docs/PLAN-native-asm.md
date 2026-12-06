@@ -1,6 +1,6 @@
 # Plan: a macro assembler and a linker that run on GeckOS
 
-Status (2026-12-06): plan, nothing written yet. Decided with the user: the tools run **on the device itself** (a GeckOS program on the 6502), not only on the host. Related: `docs/GECKOS-DEV.md`
+Status (2026-12-06): done in the Verilator simulation: `gkpp`, `gkasm` and `gkld` run as GeckOS programs, tested against xa/ldo65 on the host and end to end on the simulated 6502 (`RUN_SIM=1 tests/test_native_sim.py`). Open: the board, speed numbers, `gkcc` integration. See "Progress" at the end. Decided with the user: the tools run **on the device itself** (a GeckOS program on the 6502), not only on the host. Related: `docs/GECKOS-DEV.md`
 (how to build programs), `docs/GECKOS-SDK.md` (programming model, limits), `docs/GECKOS-MEMORY.md` (task memory), `tools/gkcc.py`, `third_party/xa65` (the host assembler used as the oracle).
 
 ## Goal
@@ -85,3 +85,47 @@ Every step is a commit with tests; host build first, then the GeckOS build, then
 - Archives (`ar`-like) for libraries: needed only when there is a library that is bigger than a handful of files. Not planned.
 - 65C02 and the W65C02S later: the instruction table is data, a CMOS table is a later switch.
 - `.macro` with default arguments and `.if` inside a macro on the argument count: after the first version, if a program needs it.
+
+## Progress (2026-12-06)
+
+**Architecture change: three programs, not two.** One GeckOS program has 47 666 bytes for code, data and stack. The first GeckOS build of the whole assembler was 57 KB of code and 35 KB of tables, and after dropping libc `printf`
+and moving to 16 bit values it was still about 54 KB of code at `-Os`. So the tool is a pipeline, every stage a program with its own tables and files in between:
+
+| Program | Does | GeckOS size (text + bss, `native/size.sh`) |
+|---|---|---|
+| `gkpp` | `#include`, `#define` (with arguments), `#if`/`#ifdef`/`#else`/`#endif`, `.macro`, `.include`; writes plain assembler lines with `#line N file` markers | 28.7 KB + 15.6 KB |
+| `gkasm` | two passes over that text, symbols, expressions, instructions, pseudo-ops, writes o65 (`-c` for an object file) | 28.9 KB + 14.5 KB |
+| `gkld` | links o65 objects (same options as `ldo65`) | 15.3 KB + 20.3 KB |
+
+Consequences: macros are expanded at the level of text lines in `gkpp` (before labels and mnemonics are parsed); `#if`/`#print` there know only constants (a label or `*` in a `#if` is "unsupported", `#iflused`/`#ifldef` too);
+`gkasm` stops at preprocessor directives with "run gkpp first". Unsupported in all stages (error prefix `unsupported:` so the oracle skips them): `* =` and `.org` (absolute code in a relocatable file), the backtick prefix,
+`.bin`, `.fopt`, `.reloc`, 65816.
+
+**Tests (host).** `tests/test_native_asm.py`: every case of `native/tests/cases`, `examples/*.a65` and the xa65 test suite (`third_party/xa65/xa/tests`) that stays inside the subset must give a **byte identical** o65 file
+from `gkpp` + `gkasm` and from `xa -R -c`, with the 32 bit values of the host build and the 16 bit values of the GeckOS build (`VAL16`). Result: 30 of 55 xa tests identical, 13 skipped as unsupported, 12 fail in xa too.
+Macro cases are compared with a hand expanded twin (`NAME_expanded.a65`, assembled by xa). `native/tests/cases/allops.a65` has every instruction in every addressing mode with zero page, absolute, forward and
+relocatable operands. `tests/test_native_ld.py`: `gkld` against `ldo65` on the link lines of `third_party/xa65/xa/tests/ldoreloc/Makefile` and two own multi-file programs (`native/tests/ld`), compared after decoding
+(`native/tests/o65.py`: header, bytes, relocations, undefined labels, globals).
+
+**xa behaviour that had to be copied** (found by the oracle): a label that is defined later is never used as zero page (even if it is), `+=`-style redefinitions, `.align` pads with NOPs, the label of a reference is fixed in pass 1
+(a label created later in the source does not exist yet in pass 2), `-c` makes every undefined label an import, a single quoted character is a value, `#-1` is an overflow error.
+
+Build and size: `source env.sh; make -C native host` (tests) and `make -C native gk` (`build/native/gkpp`, `gkasm`, `gkld`); `native/size.sh gkpp|gkasm|gkld [N]` shows the sizes and the N biggest symbols.
+
+**On the 6502 (simulation, 2026-12-06, `tests/test_native_sim.py`, 26 minutes of wall-clock time, nearly all of it loading the three 46/46/25 KB tools):** a small program with `#define` and a `.macro` (`native/tests/dev/mini.a65`)
+goes through `gkpp` + `gkasm` and prints its message; two files (`lk_a.a65`, `lk_b.a65`) assembled with `-c` are linked by `gkld` and the result runs; `examples/hellos.a65` with the real `lib6502.i65`, `kdefs.i65`, `inet.i65`
+(302 `#define`s, 4109 of 4400 pool bytes, 39 symbols) assembles natively and prints "Hello from assembly on GeckOS!". Commands: `gkpp -o x.pp x.a65`, `gkasm -R -LLIB6502 -o x x.pp`,
+`gkld -LLIB6502 -o prog a.o65 b.o65` (objects from `gkasm -R -c`).
+
+**Findings from the first runs on the 6502** (the host tests could not show them):
+- **A GeckOS program can have only 4 files open at once**; the fifth `gk_open` fails with -36 (a missing file gives -96). `gkasm` and `gkld` had source, output and three temporary files open: the three temporaries are now one
+  file with tagged records (`gkasm/tmps.c`), read back three times. `gkpp` has the source, two includes and the output (`MAXINC=3`).
+- **Names are 8.3**: the temporary file is `NAME.tmp` (the extension of the output replaced), not `NAME.o65.tmp`.
+- **Soft stack**: with the 1 KB default `lda (ptr),y` assembled to a syntax error on the 6502 only. Buffers in the call chain are static now and the three programs link with `__gk_stack_size=1536`.
+- Sizes with that stack, of the 47 666 bytes: `gkpp` 45.8 KB, `gkasm` 45.1 KB, `gkld` 35.1 KB. The margin is small; the table sizes are `-D` options in `native/Makefile` and every overflow names its limit.
+- `lsh`'s `ls` does not list files that have an extension (`mini.pp` exists, `cat mini.pp` shows it).
+
+**Disk and flash:** `make -C os OUT=../build/os_nat LX_NATIVE=1 CSR_CSV=...` puts the three programs and `lib6502.i65`/`kdefs.i65`/`inet.i65` on the system disk; `tools/flash_image.py --images build/os_nat/gecko.load --fat build/os_nat/disk.img --fat-phys 0x50000` then makes the flash image (616 KB, fits the i9's 8 MB flash).
+
+**Still open:** the board (the user flashes it), speed (the simulation does not tell), `gkcc.py` calling the host `gkpp`/`gkasm`/`gkld` for multi-file `.a65` programs, `#line`
+positions inside macro expansions (gkasm counts the expanded lines), `.fopt`, `.bin`, absolute `* =`.

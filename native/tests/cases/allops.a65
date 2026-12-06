@@ -1,0 +1,472 @@
+	.text
+start
+	adc #$12
+	adc #<tdata
+	adc #>tdata
+	adc #<later
+	adc $12
+	adc zpl
+	adc later
+	adc !$12
+	adc $12,x
+	adc zpl,x
+	adc later,x
+	adc $1234
+	adc tdata
+	adc later
+	adc zpl+$1000
+	adc $1234,x
+	adc tdata+1,x
+	adc $1234,y
+	adc tdata+1,y
+	adc ($12,x)
+	adc (zpl,x)
+	adc ($12),y
+	adc (zpl),y
+	adc ($12)
+	and #$12
+	and #<tdata
+	and #>tdata
+	and #<later
+	and $12
+	and zpl
+	and later
+	and !$12
+	and $12,x
+	and zpl,x
+	and later,x
+	and $1234
+	and tdata
+	and later
+	and zpl+$1000
+	and $1234,x
+	and tdata+1,x
+	and $1234,y
+	and tdata+1,y
+	and ($12,x)
+	and (zpl,x)
+	and ($12),y
+	and (zpl),y
+	and ($12)
+	asl
+	asl $12
+	asl zpl
+	asl later
+	asl !$12
+	asl $12,x
+	asl zpl,x
+	asl later,x
+	asl $1234
+	asl tdata
+	asl later
+	asl zpl+$1000
+	asl $1234,x
+	asl tdata+1,x
+b1a	bcc b1b
+	nop
+b1b	bcc b1a
+b2a	bcs b2b
+	nop
+b2b	bcs b2a
+b3a	beq b3b
+	nop
+b3b	beq b3a
+	bit #$12
+	bit #<tdata
+	bit #>tdata
+	bit #<later
+	bit $12
+	bit zpl
+	bit later
+	bit !$12
+	bit $12,x
+	bit zpl,x
+	bit later,x
+	bit $1234
+	bit tdata
+	bit later
+	bit zpl+$1000
+	bit $1234,x
+	bit tdata+1,x
+b4a	bmi b4b
+	nop
+b4b	bmi b4a
+b5a	bne b5b
+	nop
+b5b	bne b5a
+b6a	bpl b6b
+	nop
+b6b	bpl b6a
+b7a	bra b7b
+	nop
+b7b	bra b7a
+	brk
+b8a	bvc b8b
+	nop
+b8b	bvc b8a
+b9a	bvs b9b
+	nop
+b9b	bvs b9a
+	clc
+	cld
+	cli
+	clv
+	cmp #$12
+	cmp #<tdata
+	cmp #>tdata
+	cmp #<later
+	cmp $12
+	cmp zpl
+	cmp later
+	cmp !$12
+	cmp $12,x
+	cmp zpl,x
+	cmp later,x
+	cmp $1234
+	cmp tdata
+	cmp later
+	cmp zpl+$1000
+	cmp $1234,x
+	cmp tdata+1,x
+	cmp $1234,y
+	cmp tdata+1,y
+	cmp ($12,x)
+	cmp (zpl,x)
+	cmp ($12),y
+	cmp (zpl),y
+	cmp ($12)
+	cpx #$12
+	cpx #<tdata
+	cpx #>tdata
+	cpx #<later
+	cpx $12
+	cpx zpl
+	cpx later
+	cpx !$12
+	cpx $1234
+	cpx tdata
+	cpx later
+	cpx zpl+$1000
+	cpy #$12
+	cpy #<tdata
+	cpy #>tdata
+	cpy #<later
+	cpy $12
+	cpy zpl
+	cpy later
+	cpy !$12
+	cpy $1234
+	cpy tdata
+	cpy later
+	cpy zpl+$1000
+	dec
+	dec $12
+	dec zpl
+	dec later
+	dec !$12
+	dec $12,x
+	dec zpl,x
+	dec later,x
+	dec $1234
+	dec tdata
+	dec later
+	dec zpl+$1000
+	dec $1234,x
+	dec tdata+1,x
+	dex
+	dey
+	eor #$12
+	eor #<tdata
+	eor #>tdata
+	eor #<later
+	eor $12
+	eor zpl
+	eor later
+	eor !$12
+	eor $12,x
+	eor zpl,x
+	eor later,x
+	eor $1234
+	eor tdata
+	eor later
+	eor zpl+$1000
+	eor $1234,x
+	eor tdata+1,x
+	eor $1234,y
+	eor tdata+1,y
+	eor ($12,x)
+	eor (zpl,x)
+	eor ($12),y
+	eor (zpl),y
+	eor ($12)
+	inc
+	inc $12
+	inc zpl
+	inc later
+	inc !$12
+	inc $12,x
+	inc zpl,x
+	inc later,x
+	inc $1234
+	inc tdata
+	inc later
+	inc zpl+$1000
+	inc $1234,x
+	inc tdata+1,x
+	inx
+	iny
+	jmp $1234
+	jmp tdata
+	jmp later
+	jmp zpl+$1000
+	jmp ($1234)
+	jmp (later)
+	jmp ($1234,x)
+	jsr $1234
+	jsr tdata
+	jsr later
+	jsr zpl+$1000
+	lda #$12
+	lda #<tdata
+	lda #>tdata
+	lda #<later
+	lda $12
+	lda zpl
+	lda later
+	lda !$12
+	lda $12,x
+	lda zpl,x
+	lda later,x
+	lda $1234
+	lda tdata
+	lda later
+	lda zpl+$1000
+	lda $1234,x
+	lda tdata+1,x
+	lda $1234,y
+	lda tdata+1,y
+	lda ($12,x)
+	lda (zpl,x)
+	lda ($12),y
+	lda (zpl),y
+	lda ($12)
+	ldx #$12
+	ldx #<tdata
+	ldx #>tdata
+	ldx #<later
+	ldx $12
+	ldx zpl
+	ldx later
+	ldx !$12
+	ldx $12,y
+	ldx zpl,y
+	ldx later,y
+	ldx $1234
+	ldx tdata
+	ldx later
+	ldx zpl+$1000
+	ldx $1234,y
+	ldx tdata+1,y
+	ldy #$12
+	ldy #<tdata
+	ldy #>tdata
+	ldy #<later
+	ldy $12
+	ldy zpl
+	ldy later
+	ldy !$12
+	ldy $12,x
+	ldy zpl,x
+	ldy later,x
+	ldy $1234
+	ldy tdata
+	ldy later
+	ldy zpl+$1000
+	ldy $1234,x
+	ldy tdata+1,x
+	lsr
+	lsr $12
+	lsr zpl
+	lsr later
+	lsr !$12
+	lsr $12,x
+	lsr zpl,x
+	lsr later,x
+	lsr $1234
+	lsr tdata
+	lsr later
+	lsr zpl+$1000
+	lsr $1234,x
+	lsr tdata+1,x
+	nop
+	ora #$12
+	ora #<tdata
+	ora #>tdata
+	ora #<later
+	ora $12
+	ora zpl
+	ora later
+	ora !$12
+	ora $12,x
+	ora zpl,x
+	ora later,x
+	ora $1234
+	ora tdata
+	ora later
+	ora zpl+$1000
+	ora $1234,x
+	ora tdata+1,x
+	ora $1234,y
+	ora tdata+1,y
+	ora ($12,x)
+	ora (zpl,x)
+	ora ($12),y
+	ora (zpl),y
+	ora ($12)
+	pha
+	php
+	phx
+	phy
+	pla
+	plp
+	plx
+	ply
+	rol
+	rol $12
+	rol zpl
+	rol later
+	rol !$12
+	rol $12,x
+	rol zpl,x
+	rol later,x
+	rol $1234
+	rol tdata
+	rol later
+	rol zpl+$1000
+	rol $1234,x
+	rol tdata+1,x
+	ror
+	ror $12
+	ror zpl
+	ror later
+	ror !$12
+	ror $12,x
+	ror zpl,x
+	ror later,x
+	ror $1234
+	ror tdata
+	ror later
+	ror zpl+$1000
+	ror $1234,x
+	ror tdata+1,x
+	rti
+	rts
+	sbc #$12
+	sbc #<tdata
+	sbc #>tdata
+	sbc #<later
+	sbc $12
+	sbc zpl
+	sbc later
+	sbc !$12
+	sbc $12,x
+	sbc zpl,x
+	sbc later,x
+	sbc $1234
+	sbc tdata
+	sbc later
+	sbc zpl+$1000
+	sbc $1234,x
+	sbc tdata+1,x
+	sbc $1234,y
+	sbc tdata+1,y
+	sbc ($12,x)
+	sbc (zpl,x)
+	sbc ($12),y
+	sbc (zpl),y
+	sbc ($12)
+	sec
+	sed
+	sei
+	sta $12
+	sta zpl
+	sta later
+	sta !$12
+	sta $12,x
+	sta zpl,x
+	sta later,x
+	sta $1234
+	sta tdata
+	sta later
+	sta zpl+$1000
+	sta $1234,x
+	sta tdata+1,x
+	sta $1234,y
+	sta tdata+1,y
+	sta ($12,x)
+	sta (zpl,x)
+	sta ($12),y
+	sta (zpl),y
+	sta ($12)
+	stx $12
+	stx zpl
+	stx later
+	stx !$12
+	stx $12,y
+	stx zpl,y
+	stx $1234
+	stx tdata
+	stx later
+	stx zpl+$1000
+	sty $12
+	sty zpl
+	sty later
+	sty !$12
+	sty $12,x
+	sty zpl,x
+	sty $1234
+	sty tdata
+	sty later
+	sty zpl+$1000
+	stz $12
+	stz zpl
+	stz later
+	stz !$12
+	stz $12,x
+	stz zpl,x
+	stz later,x
+	stz $1234
+	stz tdata
+	stz later
+	stz zpl+$1000
+	stz $1234,x
+	stz tdata+1,x
+	tax
+	tay
+	trb $12
+	trb zpl
+	trb later
+	trb !$12
+	trb $1234
+	trb tdata
+	trb later
+	trb zpl+$1000
+	tsb $12
+	tsb zpl
+	tsb later
+	tsb !$12
+	tsb $1234
+	tsb tdata
+	tsb later
+	tsb zpl+$1000
+	tsx
+	txa
+	txs
+	tya
+later	rts
+	.data
+tdata	.byt 1,2,3
+	.zero
+zpl	.dsb 2
+	.bss
+bb	.dsb 10

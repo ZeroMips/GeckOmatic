@@ -1,0 +1,9 @@
+	.text
+	.import ext1, ext2
+a1	jsr b1
+	jsr ext1
+	lda #<ext2
+	lda #>ext2
+	.word ext2+4, a1
+	.data
+da	.word b1, c1

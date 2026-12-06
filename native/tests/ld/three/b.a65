@@ -1,0 +1,8 @@
+	.text
+b1	jsr c1
+	jsr ext1
+	rts
+	.data
+db	.word b1, da, ext2
+	.bss
+bb	.dsb 5

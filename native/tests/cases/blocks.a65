@@ -1,0 +1,26 @@
+; blocks and local labels, forward references across blocks
+	.text
+a	.(
+	lda l1
+	.(
+	lda l2
+l2	nop
+	.)
+l1	jmp b
+	.)
+b	.(
+l1	nop
+	jmp a
+	.)
+c	.(
+	lda gl
+	.)
+	.(
++gl	rts
+	.)
+x	= 5
+y	= x+3
+	lda #y
+	lda x
+	-y = y+1
+	lda #y

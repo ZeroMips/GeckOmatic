@@ -54,7 +54,7 @@ llvm-mos assembly (`.s`, with `sdk/gk.ld`) works too and can be mixed with C.
 ## On the hardware
 
 The same o65 files run on the Versa and the Colorlight i9: `make -C os OUT=... CSR_CSV=build/<soc>/csr.csv EXTRA_DISK_FILES="your programs"` makes the disk image with them, which is loaded like the stock disk
-(os/README.md, `tools/flash_image.py` for the flash, the TFTP netboot of the boot firmware). Floppy disks: drive `d:` reads FAT12 PC disks (HD and DD), and the BIOS can boot from one (docs/FLOPPY.md).
+(os/README.md, `tools/flash_image.py` for the flash, the TFTP netboot of the boot firmware). `make -C os ... LX_NATIVE=1` puts the native assembler and linker on the disk too: `gkpp`, `gkasm`, `gkld` and the include files `lib6502.i65`, `kdefs.i65`, `inet.i65` (docs/PLAN-native-asm.md; llvm-mos needed, 130 KB of the 360 KB; the flash image of that disk is 616 KB). Floppy disks: drive `d:` reads FAT12 PC disks (HD and DD), and the BIOS can boot from one (docs/FLOPPY.md).
 
 ## Debugging
 

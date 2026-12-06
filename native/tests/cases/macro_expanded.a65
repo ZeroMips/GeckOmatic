@@ -1,0 +1,25 @@
+; the hand written expansion of macro.a65 (assembled by xa, the oracle for the macro test)
+	.text
+start
+	lda #1
+	sta $10
+	lda #2
+	sta $11
+	ldx #5
+loop3	dex
+	bne loop3
+	ldx #6
+loop4	dex
+	bne loop4
+	jsr copy1
+	rts
+copy1	ldy #0
+cl5	lda $2000,y
+	sta $3000,y
+	iny
+	bne cl5
+	rts
+	lda #3
+	nop
+	lda #4
+	sta $12

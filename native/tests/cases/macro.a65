@@ -1,0 +1,39 @@
+; the same program with macros
+	.macro setb v, addr
+	lda #\v
+	sta \addr
+	.endmacro
+	.macro count n
+	ldx #\n
+loop\@	dex
+	bne loop\@
+	.endmacro
+	.macro copy src, dst
+copy1	ldy #0
+cl\@	lda \src,y
+	sta \dst,y
+	iny
+	bne cl\@
+	.endmacro
+	.text
+start
+	setb 1, $10
+	setb 2, $11
+	count 5
+	count 6
+	jsr copy1
+	rts
+	copy $2000, $3000
+	rts
+	.macro twice a
+	lda #\a
+	.exitm
+	lda #99
+	.endmacro
+	.macro outer b
+	twice \b
+	nop
+	twice \1+1
+	.endmacro
+	outer 3
+	sta $12

@@ -188,6 +188,7 @@ def main():
     ap = argparse.ArgumentParser(description="Build GeckOS programs and run them in the simulated SoC.")
     ap.add_argument("sources", nargs="*", help="programs: .c / .s / .a65 / .o65 files or directories (see the header)")
     ap.add_argument("--cmd", action="append", default=[], help="command typed at the GeckOS shell (repeatable)")
+    ap.add_argument("--file", action="append", default=[], metavar="PATH", help="a file copied to the disk as it is, under its own name (sources and includes for the native assembler, native/tests/test_native_sim.py)")
     ap.add_argument("--shell", action="store_true", help="interactive: the terminal is the console")
     ap.add_argument("--timeout", type=float, default=240, help="seconds to wait for each command to finish (loading a program is slow in the simulation: about 5 s per KB of file)")
     ap.add_argument("--boot-timeout", type=float, default=240, help="seconds to wait for the shell after the start")
@@ -200,7 +201,7 @@ def main():
     select_sim(args.trace_adr, args.floppy, args.trace_sample)
 
     ensure_sim(args.rebuild_sim)
-    files = build_programs(args.sources)
+    files = build_programs(args.sources) + [os.path.abspath(f) for f in args.file]
     write_images(build_os(files))
     cmds = args.cmd or ([program_name(args.sources[0])] if args.sources and not args.shell else [])
 

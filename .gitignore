@@ -15,3 +15,6 @@ driver/geckos-dma/*.mod*
 driver/geckos-dma/.*.cmd
 driver/geckos-dma/Module.symvers
 driver/geckos-dma/modules.order
+native/gkasm/build/
+native/gkld/build/
+native/gkpp/build/

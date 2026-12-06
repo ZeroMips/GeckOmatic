@@ -1,0 +1,10 @@
+	.text
+c1	lda bb
+	lda da
+	jmp a1
+	.data
+dc	.byt 9
+	.bss
+cb	.dsb 3
+	.zero
+cz	.dsb 4

@@ -1,0 +1,28 @@
+#define LOAD(a,b) lda a : ldx b
+#define ONE 1
+#define TWO ONE+1
+#ifdef ONE
+	LOAD(#ONE, #TWO)
+#else
+	nop
+#endif
+#ifndef NOTDEF
+	lda #3
+#endif
+#if TWO > 1
+	lda #4
+#else
+	lda #5
+#endif
+#undef ONE
+#ifdef ONE
+	lda #6
+#endif
+#define M2(a) \
+	lda a :\
+	sta a+1
+	M2(100)
+	/* a comment
+	spanning lines */ lda #7 // another
+	lda #8	; comment : with colon
+	.byt "str;not a comment", ';'

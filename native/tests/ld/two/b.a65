@@ -1,0 +1,20 @@
+	.text
+puts	.(
+	sta ptrz
+	sty ptrz+1
+	ldy #0
+l0	lda (ptrz),y
+	beq done
+	jsr out
+	iny
+	bne l0
+done	rts
+	.)
+out	rts
+	.data
+msg	.asc "hello", 0
+tab	.word out, msg, puts+1
+	.byt <out, >out, <msg, >msg
+	.zero
+ptrz	.dsb 2
+zcnt	.dsb 1
