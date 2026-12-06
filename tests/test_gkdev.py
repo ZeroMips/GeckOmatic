@@ -178,7 +178,7 @@ class TestRebootDevice(unittest.TestCase):
         """`echo x >a:reboot` resets the 6502 (CSR cpu_ctrl_reboot, os/arch/litex/devices/reboot_litex.a65): the init messages appear again. gkrun waits for a bare `#` prompt that the restart does not end in: it times out, the output is what counts."""
         r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "gkrun.py"), "--cmd", "ls a:", "--cmd", "echo x >a:reboot", "--timeout", "120"], capture_output=True, text=True, timeout=1500)
         out = r.stdout.replace("\r", "")
-        self.assertIn("reboot", out.split("#")[1])                                   # the device is in the list of a:
-        self.assertIn("Init V1.0 booting", out.split("echo x")[-1] if "echo x" in out else out.split("reboot", 1)[-1])
+        self.assertIn("reboot", out.split("Init V1.0 booting")[0])                   # the device is in the list of a: (printed before the restart)
+        self.assertIn("Init V1.0 booting", out.split("reboot", 1)[-1])                  # the init messages appear a second time, after the listing
         self.assertIn("Prepared restart!", out)
 

@@ -124,11 +124,11 @@ def main():
         if not got or int(got[0], 16) != crc:
             raise SystemExit("CRC mismatch after the upload: 6502 %s, host %08x" % (got, crc))
         print("CRC of the uploaded image matches (%08x)" % crc, flush=True)
-        out = command("flash_write %x %x %x" % (PHYS_BUF, BOOT_OFFSET, len(data)), "flash_write", 900)
-        out = wait_for("litex>", 900) if "OK" not in out and "FAILED" not in out else out
-        res = seen["text"][-300:]
-        if "flash_write OK" not in "".join(seen["text"][-400:]):
-            raise SystemExit("flash_write did not report OK: %r" % seen["text"][-300:])
+        # Wait for the prompt that follows the command, not for the echo of the command line (it contains "flash_write" itself): the verdict
+        # line comes before that prompt, so a missing "flash_write OK" is a failure and not a race.
+        out = command("flash_write %x %x %x" % (PHYS_BUF, BOOT_OFFSET, len(data)), "litex>", 900)
+        if "flash_write OK" not in out:
+            raise SystemExit("flash_write did not report OK: %r" % out[-300:])
         print("flash_write reported OK (CRC verified by the 6502)", flush=True)
         flash = Flash(bus)
         read = flash.read(BOOT_OFFSET, len(data))
