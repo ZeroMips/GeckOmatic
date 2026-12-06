@@ -1,0 +1,460 @@
+--- a/apps/lsh/lsh.a65
++++ b/apps/lsh/lsh.a65
+@@ -652,18 +652,36 @@
+ 	.)
+ 
+ ;----------------------------------------------
+-/* 
++/*
+  * readline reads a line from stdin and puts it into buf. It returns a
+  * pointer to the command line in a/y.
+- * Later command line history / command line editing will go here
+- * For now we ignore codes > 127, and most control codes <32
++ *
++ * litex port: line editing and a command line history (os/arch/litex/apps/lsh-history.patch).
++ * Keys: Up / Down (^P / ^N) browse the last HSLOTS lines, Left / Right (^B / ^F), Home / End (^A / ^E),
++ * Backspace, Delete, ^K kills to the end of the line, ^U kills the line. Characters are inserted at the cursor.
++ * Lines of HLEN or more characters are edited but not stored. A line equal to the newest one is stored once.
++ * The terminal only needs BS (cursor left) and printable characters; it is moved with BS and redrawn with the text.
+  */
++#define	HSLOTS	8
++#define	HLEN	64
++
+ readline .(
++	.zero
++hp	.word 0
+ 	.bss
+ instr	.byt 0
+ prev 	.byt 0
++len	.byt 0		; characters in buf
++cur	.byt 0		; cursor position in buf
++hpos	.byt 0		; 0: the line being typed, k: the k-th newest history line
++t0	.byt 0
++t1	.byt 0
++hsave	.dsb HLEN	; the line being typed, while browsing
++hist	.dsb HSLOTS*HLEN
+ 	.data
+ promptxt .byt PROMPTCHAR,0
++hcnt	.byt 0		; stored lines
++hnext	.byt 0		; slot of the next one
+ 	.text
+ 
+ 	stx instr
+@@ -672,51 +690,396 @@
+ 	ldy #>promptxt
+ 	jsr txtout
+ 
+-	ldy #0
+-	sty prev
++	lda #0
++	sta prev
++	sta len
++	sta cur
++	sta hpos
+ l0
+ 	ldx instr
+ 	sec
+ 	jsr fgetc
+-	bcs end
++	bcs rdend
+ 	cmp #10
+ 	bne nolf
+ 	ldx prev
+ 	cpx #13
+-	bne endline
++	beq sk707
++	jmp endline
++sk707
+ nolf	sta prev
+ 	cmp #13
+-	beq endline
++	bne sk710
++	jmp endline
++sk710
+ 	cmp #8
+-	beq backspace
+-
+-	cmp #128
+-	bcs l0
++	bne sk712
++	jmp backspace
++sk712
++	cmp #127
++	bne sk714
++	jmp backspace
++sk714
++	cmp #27
++	beq escape
+ 	cmp #32
+-	bcc l0
++	bcc ctrl
++	cmp #127
++	bcs l0		; > 127 ignored
++	jmp insert
++
++rdend	rts		; carry set, a = error
++
++ctrl	cmp #1		; ^A
++	bne sk726
++	jmp home
++sk726
++	cmp #5		; ^E
++	bne sk728
++	jmp endkey
++sk728
++	cmp #2		; ^B
++	bne sk730
++	jmp left
++sk730
++	cmp #6		; ^F
++	bne sk732
++	jmp right
++sk732
++	cmp #16		; ^P
++	bne sk734
++	jmp up
++sk734
++	cmp #14		; ^N
++	bne sk736
++	jmp down
++sk736
++	cmp #11		; ^K
++	bne sk738
++	jmp killend
++sk738
++	cmp #21		; ^U
++	bne sk740
++	jmp killall
++sk740
++	jmp l0
++
++escape	ldx instr
++	sec
++	jsr fgetc
++	bcs rdend
++	cmp #"["
++	beq csi
++	cmp #"O"
++	beq csi
++	jmp l0
++csi	ldx instr
++	sec
++	jsr fgetc
++	bcs rdend
++	cmp #"A"
++	bne sk757
++	jmp up
++sk757
++	cmp #"B"
++	bne sk759
++	jmp down
++sk759
++	cmp #"C"
++	beq right
++	cmp #"D"
++	beq left
++	cmp #"H"
++	beq home
++	cmp #"F"
++	beq endkey
++	cmp #"0"
++	bcc l0j
++	cmp #"9"+1
++	bcs l0j
++	sta t0		; ESC [ n ~ : read up to the final character
++cs1	ldx instr
++	sec
++	jsr fgetc
++	bcc sk804_0
++	jmp rdend
++sk804_0
++	cmp #64
++	bcc cs1
++	lda t0
++	cmp #"1"
++	beq home
++	cmp #"7"
++	beq home
++	cmp #"4"
++	beq endkey
++	cmp #"8"
++	beq endkey
++	cmp #"3"
++	beq delete
++l0j	jmp l0
++
++home	lda cur
++	jsr backn
++	lda #0
++	sta cur
++	jmp l0
+ 
++endkey	jsr toend
++	jmp l0
++
++left	lda cur
++	beq l0j
++	dec cur
++	lda #8
+ 	jsr putc
+-	sta buf,y
+-	iny
+-	cpy #BUFLEN
+-	bcc l0
+-	/* cmdline too long */
+-	rts
++	jmp l0
++
++right	lda cur
++	cmp len
++	bcs l0j
++	tay
++	lda buf,y
++	jsr putc
++	inc cur
++	jmp l0
+ 
+ backspace
+-	cpy #0
+-	beq l0
++	lda cur
++	beq l0j
++	dec cur
++	lda #8
++	jsr putc
++delete	lda cur
++	cmp len
++	bcs l0j
++	jsr delchar
++	jsr tailout
++	lda #" "
++	jsr putc
++	lda len
++	sec
++	sbc cur
++	clc
++	adc #1
++	jsr backn
++	jmp l0
++
++insert	ldy len
++	cpy #BUFLEN-1
++	bcs l0j
++	sta t0
++il	cpy cur
++	beq il2
++	lda buf-1,y
++	sta buf,y
+ 	dey
++	jmp il
++il2	lda t0
++	sta buf,y
++	inc len
++	inc cur
+ 	jsr putc
++	jsr tailout
++	lda len
++	sec
++	sbc cur
++	jsr backn
++	jmp l0
++
++killall	lda cur
++	jsr backn
++	lda #0
++	sta cur
++killend	lda len
++	sec
++	sbc cur
++	bne sk867
++	jmp l0j
++sk867
++	sta t0
++	jsr spacen
++	lda t0
++	jsr backn
++	lda cur
++	sta len
+ 	jmp l0
+ 
+-endline	lda #0
++; ---- history
++up	lda hpos
++	cmp hcnt
++	bcc sk879
++	jmp l0j	; no older line
++sk879
++	lda hpos
++	bne up1
++	lda len		; the line being typed is kept
++	cmp #HLEN
++	bcc sk884
++	jmp l0j
++sk884
++	tay
++	lda #0
++	sta hsave,y
++up0	dey
++	bmi up1
++	lda buf,y
++	sta hsave,y
++	jmp up0
++up1	inc hpos
++	jmp show
++
++down	lda hpos
++	bne sk897
++	jmp l0j
++sk897
++	dec hpos
++show	lda len
++	sta t0		; length of the text on the screen
++	lda cur
++	jsr backn
++	lda hpos
++	bne sh1
++	lda #<hsave	; the line that was being typed
++	sta hp
++	lda #>hsave
++	sta hp+1
++	jmp sh2
++sh1	lda hnext
++	sec
++	sbc hpos
++	and #HSLOTS-1
++	jsr setslot
++sh2	ldy #0
++sh3	lda (hp),y
+ 	sta buf,y
++	beq sh4
++	iny
++	bne sh3
++sh4	sty len
++	lda #0
++	sta cur
++	jsr tailout
++	lda len
++	sta cur
++	lda t0
++	sec
++	sbc len
++	bcc l0j2	; the new line is longer: nothing to clear
++	beq l0j2
++	sta t0
++	jsr spacen
++	lda t0
++	jsr backn
++l0j2	jmp l0
+ 
+-	lda #<buf
++; the line is complete: store it, put the cursor to the end
++endline	jsr toend
++	ldy len
++	lda #0
++	sta buf,y
++	cpy #0
++	beq ret
++	cpy #HLEN
++	bcs ret
++	lda hcnt
++	beq store
++	lda hnext	; the same as the newest line?
++	clc
++	adc #HSLOTS-1
++	and #HSLOTS-1
++	jsr setslot
++	ldy #0
++cm	lda buf,y
++	cmp (hp),y
++	bne store
++	cmp #0
++	beq ret
++	iny
++	bne cm
++store	lda hnext
++	jsr setslot
++	ldy #0
++st1	lda buf,y
++	sta (hp),y
++	beq st2
++	iny
++	bne st1
++st2	lda hnext
++	clc
++	adc #1
++	and #HSLOTS-1
++	sta hnext
++	lda hcnt
++	cmp #HSLOTS
++	bcs ret
++	inc hcnt
++ret	lda #<buf
+ 	ldy #>buf
+ 	clc
+-end
++	rts
++
++; ---- helpers
++toend	lda cur		; print the rest of the line, the cursor goes to its end
++	cmp len
++	bcs te1
++	tay
++	lda buf,y
++	jsr putc
++	inc cur
++	jmp toend
++te1	rts
++
++tailout	ldy cur		; print buf[cur..len)
++tl	cpy len
++	bcs td
++	lda buf,y
++	jsr putc
++	iny
++	bne tl
++td	rts
++
++delchar	ldy cur		; remove buf[cur]
++dc1	iny
++	cpy len
++	bcs dc2
++	lda buf,y
++	sta buf-1,y
++	jmp dc1
++dc2	dec len
++	rts
++
++backn	sta t1		; a times BS
++	beq bn2
++bn1	lda #8
++	jsr putc
++	dec t1
++	bne bn1
++bn2	rts
++
++spacen	sta t1		; a times a space (t0 is kept)
++	beq sn2
++sn1	lda #" "
++	jsr putc
++	dec t1
++	bne sn1
++sn2	rts
++
++setslot	sta t1		; hp = hist + a * HLEN (HLEN = 64)
++	lsr
++	lsr
++	sta hp+1
++	lda t1
++	and #3
++	lsr
++	ror
++	ror
++	clc
++	adc #<hist
++	sta hp
++	lda hp+1
++	adc #>hist
++	sta hp+1
+ 	rts
+ 	.)
+ 

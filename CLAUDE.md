@@ -70,6 +70,7 @@ Never `pkill -f`/`pgrep -f` with a pattern that also matches your own shell comm
   `OUT=../build/os_sim_mon LX_SHELL=mon`, then `RUN_SIM=1 python3 -m pytest -q tests/test_sim.py`. Needs `mformat`/`mcopy` (mtools). Debug a boot with `sim/sim_geckos.py --trace [--trace-all N]` and
   `tools/symtrace.py` (maps the access trace to routines using the xa `.lab` files).
 - Do not kill processes with `pkill -f`/`pgrep -f` patterns that match your own command line; use exact PIDs.
+- `lsh` has line editing and a command line history (Up/Down, Left/Right, Home/End, Delete): `os/arch/litex/apps/lsh-history.patch` replaces its `readline` when the Makefile builds the disk program (os/README.md); test `RUN_SIM=1 tests/test_lsh_history.py`.
 
 ## Hardware
 - `docs/HARDWARE.md` is the checklist for the first hardware session (levels: UARTBone only, 6502 in BRAM, PCIe), with the expected result of

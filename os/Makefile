@@ -163,8 +163,12 @@ $(OUT)/lxrom.bin: $(foreach p,$(PARTS),$(OUT)/$(p).o65) mkrom.sh
 $(OUT)/bin:
 	mkdir -p $@
 
-$(foreach a,$(APPS_LSH),$(OUT)/bin/$(a)): $(OUT)/bin/%: $(GECKOS)/apps/lsh/%.a65 | $(OUT)/bin
-	cd $(GECKOS)/apps/lsh && xa -XCA65 -I$(GECKOS)/include -R -LOSA2KERNEL -LLIB6502 $*.a65 -o $@
+# lsh with line editing and a command line history: its readline replaced by arch/litex/apps/lsh-history.patch (GeckOS-V2 stays unmodified)
+$(OUT)/lsh_hist.a65: $(GECKOS)/apps/lsh/lsh.a65 $(ARCH)/apps/lsh-history.patch | $(OUT)
+	patch -s -o $@ $(GECKOS)/apps/lsh/lsh.a65 $(ARCH)/apps/lsh-history.patch
+
+$(foreach a,$(APPS_LSH),$(OUT)/bin/$(a)): $(OUT)/bin/%: $(OUT)/lsh_hist.a65 | $(OUT)/bin
+	cd $(GECKOS)/apps/lsh && xa -XCA65 -I$(GECKOS)/include -R -LOSA2KERNEL -LLIB6502 $(OUT)/lsh_hist.a65 -o $@
 
 $(foreach a,$(APPS_FILE),$(OUT)/bin/$(a)): $(OUT)/bin/%: $(GECKOS)/apps/file/%.a65 $(GECKOS)/apps/common.a65 | $(OUT)/bin
 	cd $(GECKOS)/apps/file && xa -I$(GECKOS)/include -R -LLIB6502 $*.a65 -o $@
