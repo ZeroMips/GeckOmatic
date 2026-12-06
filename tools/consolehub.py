@@ -72,14 +72,17 @@ def serve(args):
                 if not d:
                     break
                 text = d.decode("latin-1").replace("\r\n", "\r").replace("\n", "\r").replace("\x7f", "\x08")    # terminals send DEL for Backspace, GeckOS wants BS (TC_BS = 8)
-                for i in range(0, len(text), Console.CHUNK):      # a chunk at a time: the lock is free in between, the output keeps flowing
-                    for _ in range(3):
-                        with lock:
+                for i in range(0, len(text), Console.CHUNK):      # a chunk at a time, only when the 6502 has taken the last one
+                    chunk, t_end = text[i:i + Console.CHUNK], time.time() + 5.0
+                    while True:
+                        with lock:                                    # the lock is free while waiting: the main loop keeps draining the output
                             try:
-                                state["con"].send_chunk(text[i:i + Console.CHUNK])
-                                break
+                                if state["con"].rx_ready() or time.time() > t_end:
+                                    state["con"].write_chunk(chunk)
+                                    break
                             except (OSError, EOFError, ValueError):
                                 connect()
+                        time.sleep(0.004)
         except OSError:
             pass
         if c in clients:

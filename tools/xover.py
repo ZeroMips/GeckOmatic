@@ -43,25 +43,28 @@ class Console:
 
     CHUNK = 8
 
-    def send_chunk(self, text, timeout=2.0):
-        """Send up to 16 characters back to back.
+    def rx_ready(self):
+        """True when the 6502 has taken everything sent so far (its own receive FIFO, `uart_rxempty`, is empty). Bridges without that register: always."""
+        regs = self.bus.regs
+        return not hasattr(regs, "uart_rxempty") or bool(regs.uart_rxempty.read())
+
+    def write_chunk(self, text):
+        """Up to 16 characters back to back (posted writes, nothing read in between).
 
         A write is posted, but the next transaction after it waits (about 40 ms measured on the i9) while the 6502 handles the byte, so a status read per
         character limited the input to 20 characters/s. `uart_xover_txfull` is no flow control either (the crossover's transmit FIFO has depth 1): the FIFO
-        that fills is the 6502's own receive FIFO (16 bytes). So wait until `uart_rxempty` says the 6502 has taken everything, then write the chunk without
-        reading anything in between. Bridges without those registers fall back to a `txfull` check per character."""
+        that fills is the 6502's own receive FIFO (16 bytes), see rx_ready()."""
         regs = self.bus.regs
-        if hasattr(regs, "uart_rxempty"):
-            end = time.time() + timeout
-            while not regs.uart_rxempty.read() and time.time() < end:
-                pass
-            for ch in text:
-                regs.uart_xover_rxtx.write(ord(ch))
-            return
         for ch in text:
-            while regs.uart_xover_txfull.read():
-                time.sleep(0.01)
             regs.uart_xover_rxtx.write(ord(ch))
+
+    def send_chunk(self, text, timeout=5.0):
+        """Wait until the 6502 has taken the previous input, then write the chunk. While waiting the output is drained (into self.text): a 6502 that is
+        blocked on a full transmit FIFO would never read its input."""
+        end = time.time() + timeout
+        while not self.rx_ready() and time.time() < end:
+            self.poll()
+        self.write_chunk(text)
 
     def send(self, text):
         for i in range(0, len(text), self.CHUNK):
