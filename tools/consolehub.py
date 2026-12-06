@@ -72,13 +72,14 @@ def serve(args):
                 if not d:
                     break
                 text = d.decode("latin-1").replace("\r\n", "\r").replace("\n", "\r").replace("\x7f", "\x08")    # terminals send DEL for Backspace, GeckOS wants BS (TC_BS = 8)
-                for _ in range(3):
-                    with lock:
-                        try:
-                            state["con"].send(text)
-                            break
-                        except (OSError, EOFError, ValueError):
-                            connect()
+                for i in range(0, len(text), Console.CHUNK):      # a chunk at a time: the lock is free in between, the output keeps flowing
+                    for _ in range(3):
+                        with lock:
+                            try:
+                                state["con"].send_chunk(text[i:i + Console.CHUNK])
+                                break
+                            except (OSError, EOFError, ValueError):
+                                connect()
         except OSError:
             pass
         if c in clients:

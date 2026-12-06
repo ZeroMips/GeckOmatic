@@ -36,7 +36,7 @@
  * CSRs are accessed byte-wise through the gateware bridge: read byte 0 first, write byte 0 and then byte 3, which
  * commits the 32 bit write (see kernel/kinit.a65).
  *
- * Reception is interrupt driven. Transmission is started from the timer tick (DC_TIMER) by enabling the tx event;
+ * Reception is interrupt driven; a byte the input stream cannot take yet stays in the receive FIFO (flow control towards the host, which waits for UART_RXEMPTY). Transmission is started from the timer tick (DC_TIMER) by enabling the tx event;
  * the tx interrupt fills the FIFO from the stream and disables the event again when the stream is empty, so there is
  * no interrupt storm while the line is idle. The baud rate is fixed by the gateware (no DC_SPD), no handshake.
  */
@@ -93,34 +93,42 @@ setev	  lda evmask
 	  rts
 
 /*
- * timer tick: if we are sending, enable the tx event so that the tx interrupt (re)starts the transfer
+ * timer tick: if we are sending, enable the tx event so that the tx interrupt (re)starts the transfer; enable the rx event again
+ * (the interrupt switches it off while the input stream is full, see below)
  */
-devtimer  lda status
+devtimer  lda evmask
+	  ora #UART_EV_RX
+	  sta evmask
+	  lda status
 	  and #DC_SW_TX
-	  beq tmrend
+	  beq tmr1
 	  lda evmask
 	  ora #UART_EV_TX
 	  sta evmask
-	  jsr setev
-tmrend	  lda #E_OK
+tmr1	  jsr setev
+	  lda #E_OK
 	  rts
-
 /*
  * interrupt: empty the receive FIFO, then fill the transmit FIFO
  */
 devirq    .(
 rxloop	  lda UART_RXEMPTY
 	  bne rxdone
-	  lda UART_RXTX			; the byte
-	  pha
-	  WRITE8(UART_EV_PENDING, UART_EV_RX)	; pop it
-	  pla
 	  bit status			; receiving?
-	  bpl rxloop			; no: drop the byte
+	  bpl rxpop			; no: drop the byte
+	  lda UART_RXTX			; the byte: it stays in the FIFO until the stream has taken it
 	  ldx outstr
-	  jsr PUTC			; NOTE: if the stream is full, the byte gets lost (as in ser_acia)
+	  jsr PUTC
+	  bcc rxpop
+	  cmp #E_SFULL
+	  bne rxpop			; the reader is gone (E_NUL): drop the byte
+	  lda evmask			; the stream is full: keep the byte (and the rest) in the FIFO, which fills up and holds back the
+	  and #255-UART_EV_RX		; sender (the host looks at UART_RXEMPTY, tools/xover.py). The level interrupt would fire again
+	  sta evmask			; at once: switch it off, the next timer tick tries again.
+	  jsr setev
+	  jmp rxdone
+rxpop	  WRITE8(UART_EV_PENDING, UART_EV_RX)	; pop it
 	  jmp rxloop
-
 rxdone	  lda evmask
 	  and #UART_EV_TX
 	  beq irqend			; tx event not enabled: nothing to send

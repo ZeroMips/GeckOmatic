@@ -216,3 +216,10 @@ After the MMU skip the profile still showed two kernel calls per file byte: `Fre
 Same checksum `4cfddc46` on the board and in the simulation; `wrtest` (write 3 x 1000 bytes, read back) gives equal sums on both; a `ged` edit/save/`cat` session works. `tests/test_sim.py` + `tests/test_gkdev.py`: 19 passed, 1 failed (`TestRebootDevice`, fails without the change too). In total 6.6x over the first measurement (2.4 KB/s, before the BRAM fast path and the cache).
 
 Caveat for programs: `Fread` and `Fwrite` now use `PCBUF` (`$0200-$02FF`) as a transfer buffer, so its content does not survive a call (it never was safe to rely on: `Fopen`, `FORK`, `SEND` and `DEVCMD` use it too). A task with several threads must not use `PCBUF` in one thread while another reads or writes a file.
+
+
+## Console input on the i9 (2026-12-06, measured with the hub and directly through litex_server)
+- One UARTBone transaction: 1.4 ms (read), a posted write 0.04 ms. Console output (`cat kdefs.i65`): 3.1 KB/s.
+- Input was about 20 characters/s: `Console.send` read `uart_xover_txfull` after every character, and the next transaction after a write waits about 40 ms while the 6502 handles the byte. The crossover's transmit FIFO has depth 1, so `txfull` is no flow control anyway. Now `tools/xover.py` writes chunks of 8 after `uart_rxempty` (the 6502's own receive FIFO, 16 deep) reads empty: 40 characters in 0.32 s instead of 1.8 s.
+- A key in `ged` costs 100 ms (a plain character) to 160 ms (an arrow key: three input bytes), and a whole-screen redraw (297 bytes) takes about as long as a cursor move: the cost is the 6502, not the amount drawn (`ged` already sends only the changed columns).
+- `ser_litex.a65` lost input bytes when the stream (about 64 bytes) was full (paste of 406 characters into `ged`: 65 arrived). A full stream now leaves the byte in the UART FIFO (receive event off until the next timer tick), so the host waits.
