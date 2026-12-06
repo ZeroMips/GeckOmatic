@@ -143,6 +143,8 @@ static void rx_release(void)
 #define PHY_STATUS() ETHPHY_FIXED_STATUS           /* a PHY without in-band status (Colorlight i9): the build says what the link is (0x0d: up, 1000 Mbit/s, full duplex) */
 #elif defined(ETHPHY_RX_INBAND_STATUS)
 #define PHY_STATUS() csr_read8(ETHPHY_RX_INBAND_STATUS)
+#elif defined(ETHPHY_RX_SPEED_STATUS)
+#define PHY_STATUS() (csr_read8(ETHPHY_RX_SPEED_STATUS) | 8)   /* LiteEth with_rx_clk_speed_detect: speed from the RX clock, no duplex bit (full assumed) */
 #else
 #define PHY_STATUS() 0x0b                          /* the simulation's PHY model has no status: report a 100 Mbit/s full duplex link */
 #endif
