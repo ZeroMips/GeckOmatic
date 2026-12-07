@@ -191,6 +191,7 @@ class GeckOSSoC(SoCCore):
                 platform.add_extension(DVI_PMOD)
                 dvi = platform.request("dvi_pmod")
                 self.xosera = xosera = Xosera(platform, self.cpu_bridge, os.path.join(os.path.abspath(output_dir), "gateware"), cd_pix="init")
+                self.add_constant("XOSERA_BASE", 0xEFA0)   # 6502 address of the Xosera registers: GeckOS builds its console (os/Makefile LX_XOSERA)
                 self.sync.init += [
                     dvi.r.eq(xosera.red), dvi.g.eq(xosera.green), dvi.b.eq(xosera.blue),
                     dvi.hs.eq(xosera.hsync), dvi.vs.eq(xosera.vsync), dvi.de.eq(xosera.de),

@@ -16,3 +16,7 @@
 [submodule "third_party/xosera"]
 	path = third_party/xosera
 	url = https://github.com/XarkLabs/Xosera.git
+[submodule "third_party/usb_hid_host"]
+	path = third_party/usb_hid_host
+	url = https://github.com/nand2mario/usb_hid_host.git
+	ignore = untracked

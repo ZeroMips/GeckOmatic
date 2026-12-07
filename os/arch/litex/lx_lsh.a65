@@ -47,6 +47,21 @@
 	.byt 0		; end of cmdline
 end_auto
 	.)
+#ifdef LX_XOSERA
+        /* a second lsh on the Xosera console video1 (device 2, devices/lxdev.a65) */
+        .(
+        .word end_auto
+        .byt PK_LIB+PK_AUTOEXEC+PK_RESTART      ; is lib6502 program
+        .word 0         ; P_ADDR ignored
+        .byt 16         ; P_RAM
+        .byt 128        ; P_SHARED
+        .byt 0          ; P_PRIORITY
+        .byt 2,2        ; P_DEV: video1
+        .byt BOOTDRV,":lsh",0,"-v",0,"-d",0,ROOTPATH, 0
+	.byt 0		; end of cmdline
+end_auto
+	.)
+#endif
 
 	.)
 

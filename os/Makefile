@@ -51,6 +51,11 @@ XAFLAGS ?=
 ifneq ($(LX_ETH),)
 XAFLAGS += -DLX_ETH
 endif
+# Xosera console video1..video4 (devices/con_xosera.a65) and an lsh on video1: the SoC has Xosera (constant xosera_base in csr.csv)
+LX_XOSERA ?= $(shell grep -q '^constant,xosera_base,' $(CSR_CSV) && echo 1)
+ifneq ($(LX_XOSERA),)
+XAFLAGS += -DLX_XOSERA
+endif
 ifneq ($(LX_FLOPPY),)
 XAFLAGS += -DLX_FLOPPY -DLX_FLOPPY_BLOCK=$(LX_FLOPPY_BLOCK)
 endif

@@ -81,3 +81,19 @@ def test_i9_floppy_reader_elaborates():
     gw = os.path.join(out, "gateware")
     lpf = open(os.path.join(gw, [f for f in os.listdir(gw) if f.endswith(".lpf")][0])).read()
     assert lpf.count("floppy_") >= 8
+
+def test_i9_usb_hid_elaborates():
+    """--with-usb-hid: CSR page 9 (reachable by the 6502), the 12 MHz usb clock from the PLL, the patched core, D+/D- on Pmod F with pull-downs."""
+    out, csv = elaborate("--with-6502", "--firmware", "hello", "--with-xosera", "--with-floppy", "--with-usb-hid")
+    for name in ("usbhid_status", "usbhid_ctrl", "usbhid_event", "usbhid_next", "usbhid_report", "usbhid_reports", "usbhid_dropped",
+                 "usbhid_repeat_delay", "usbhid_repeat_rate"):
+        assert "csr_register,%s," % name in csv, name
+    assert "csr_register,usbhid_status,0x00004800" in csv     # CSR page 9 (pcie_msi on the Versa): slot 9 of the 6502's CSR window
+    gw = os.path.join(out, "gateware")
+    assert os.path.exists(os.path.join(gw, "usb_hid_rtl", "usb_hid_host.sv"))
+    lpf = open(os.path.join(gw, [f for f in os.listdir(gw) if f.endswith(".lpf")][0])).read()
+    for line in ('LOCATE COMP "usb_host_dp" SITE "C1"', 'LOCATE COMP "usb_host_dm" SITE "D2"'):     # pmodf:1 (pin 2, U1P), pmodf:5 (pin 8, U1N): checked on the i9
+        assert line in lpf, line
+    assert lpf.count("PULLMODE=DOWN") >= 2
+    v = "".join(open(os.path.join(gw, f)).read() for f in os.listdir(gw) if f.endswith(".v"))
+    assert "usb_hid_host #(" in v and "usb_clk" in v

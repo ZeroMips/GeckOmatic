@@ -1,0 +1,1238 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    Console screen and keyboard for devices/console.a65 (the CONSOLE_DEVICE):
+    Xosera text mode (80x30, 8x16 font, a word per cell: background colour
+    [15:12], foreground [11:8], character [7:0]) on the bridge's device port,
+    and the USB keyboard (gateware/usb_hid.py, CSRs usbhid_*) when the SoC
+    has one. docs/PLAN-xosera-console.md.
+
+    Screen side (replaces devices/con_gen_mmap.a65, which needs a memory
+    mapped screen): the four virtual screens video1..video4 are VRAM pages
+    at $0000/$1000/$2000/$3000 (words); switching shows another page
+    (XR_PA_DISP_ADDR). The output understands a VT100/ANSI subset instead of
+    the GeckOS screen codes, so programs see the same terminal as on the
+    serial console:
+	CR, LF (= CR LF), BS, TAB, FF (clear screen), BEL (ignored)
+	ESC [ n A/B/C/D  cursor up/down/right/left    ESC [ r;c H / f   position
+	ESC [ n G / d    column / row                 ESC [ n J / K     erase screen / line (0, 1, 2)
+	ESC [ n P / @ / X  delete / insert / erase characters
+	ESC [ n L / M    insert / delete lines        ESC [ ... m       colours (0 1 7 22 27 30-37 39 40-47 49 90-97 100-107)
+	ESC [ s / u, ESC 7 / 8  save / restore cursor  ESC [ ? 25 h / l  cursor on / off
+	ESC M / D / E    reverse index / index / next line   ESC c  reset
+    Scrolling, inserting and erasing use Xosera's blitter. The cursor is the
+    cell under it with foreground and background swapped.
+
+    Keyboard side (getkey, only with the usbhid CSRs): key events from the
+    gateware (press/repeat; releases are skipped), German layout, the keys
+    a serial terminal would send (cursor keys ESC [ A.., Home ESC [ H, End
+    ESC [ F, Delete ESC [ 3 ~, F1-F4 ESC O P..S, ...). Alt+F1..F4 shows
+    video1..video4. ^C is the break key of console.a65.
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+#define	MAX_SCREEN	4
+#define	SWITCHKEY	$ff		/* never returned: Alt+Fn switches in getkey */
+#define	DO_IRQ
+#define	BELLIRQ
+
+XO		=XOSERA_BASE		/* register n: high byte at +2n, low byte at +2n+1 (the low byte commits a write) */
+XM_XR_ADDR	=XO+0
+XM_XR_DATA	=XO+2
+XM_RD_INCR	=XO+4
+XM_RD_ADDR	=XO+6
+XM_WR_INCR	=XO+8
+XM_WR_ADDR	=XO+10
+XM_DATA		=XO+12
+XM_SYS_CTRL	=XO+16			/* low byte: bit 7 mem_wait, bit 6 blit busy, bit 5 blit queue full */
+
+XR_PA_GFX_CTRL	=$10
+XR_PA_DISP_ADDR	=$12
+XR_BLIT_CTRL	=$20
+
+COLS		=80
+ROWS		=30
+DEF_FG		=7			/* white (light grey) on black */
+
+	.(
+
+	.data
+/* working set of the screen in `actdev` (setscr swaps it with xc_tab) */
+xc_ws
+xc_col	.byt 0			; 0..79, 80 = a wrap is pending
+xc_row	.byt 0
+xc_attr	.byt 0			; background << 4 | foreground
+xc_est	.byt 0			; escape state: 0 normal, 1 after ESC, 2 in CSI
+xc_np	.byt 0			; index of the CSI parameter being read (0..3)
+xc_p	.byt 0,0,0,0		; CSI parameters
+xc_fgc	.byt 0
+xc_bgc	.byt 0
+xc_flags .byt 0			; bit 0 cursor hidden, bit 1 CSI with '?', bit 2 bold, bit 3 reverse
+xc_scol	.byt 0			; saved cursor
+xc_srow	.byt 0
+xc_iz	.byt 0			; start of the input (setlin, sendline)
+xc_is	.byt 0
+xc_wsend
+WS	=xc_wsend-xc_ws
+
+xc_tab	.dsb MAX_SCREEN*WS
+/* the cursor: drawn on the visible screen only, so one for all */
+xc_curon .byt 0			; the cursor is drawn
+xc_cwlo	.byt 0			; the cell under it
+xc_cwhi	.byt 0
+xc_calo	.byt 0			; and its address
+xc_cahi	.byt 0
+/* the device data must end below the kernel's bss at $0800 (os/Makefile: -bd 1800); not in the zero page: tried, the system hangs
+   (the device code does not run with a zero page of its own) */
+xc_base	.byt 0			; high byte of the VRAM address of screen actdev
+xc_wrok	.byt 0			; XM_WR_ADDR points at the cursor cell
+xc_alo	.byt 0			; VRAM address (destination)
+xc_ahi	.byt 0
+xc_slo	.byt 0			; blit source / constant
+xc_shi	.byt 0
+xc_clo	.byt 0			; blit word count
+xc_chi	.byt 0
+xc_bctl	.byt 0			; blit control
+xc_t1	.byt 0
+xc_t2	.byt 0
+xc_t3	.byt 0
+	.text
+
+xc_wsoff  .byt 0,WS,2*WS,3*WS
+xc_rowlo  .byt $00,$50,$a0,$f0,$40,$90,$e0,$30,$80,$d0,$20,$70,$c0,$10,$60,$b0,$00,$50,$a0,$f0,$40,$90,$e0,$30,$80,$d0,$20,$70,$c0,$10,$60
+xc_rowhi  .byt $00,$00,$00,$00,$01,$01,$01,$02,$02,$02,$03,$03,$03,$04,$04,$04,$05,$05,$05,$05,$06,$06,$06,$07,$07,$07,$08,$08,$08,$09,$09
+xc_ansi   .byt 0,4,2,6,1,5,3,7	; ANSI colour -> Xosera's default (CGA) palette
+
+/**************************************************************************
+ * Xosera access
+ */
+
+xc_setxr			; XM_XR_ADDR = X:A
+	stx XM_XR_ADDR
+	sta XM_XR_ADDR+1
+	rts
+
+xc_wxr				; XM_XR_DATA = X:A (XM_XR_ADDR increments)
+	stx XM_XR_DATA
+	sta XM_XR_DATA+1
+	rts
+
+xc_addr .(			; xc_alo/ahi = cell (row Y, column A) of screen actdev
+	clc
+	adc xc_rowlo,y
+	sta xc_alo
+	lda xc_rowhi,y
+	adc xc_base
+	sta xc_ahi
+	rts
+	.)
+
+xc_setwr			; XM_WR_ADDR = xc_alo/ahi
+	lda xc_ahi
+	sta XM_WR_ADDR
+	lda xc_alo
+	sta XM_WR_ADDR+1
+	rts
+
+xc_put .(			; A = character at the cursor cell (does not move the cursor)
+	pha
+	lda xc_wrok
+	bne ok
+	lda xc_col
+	ldy xc_row
+	jsr xc_addr
+	jsr xc_setwr
+	inc xc_wrok
+ok	lda xc_attr
+	sta XM_DATA
+	pla
+	sta XM_DATA+1
+	rts
+	.)
+
+xc_blit .(			; blit xc_clo/chi words to xc_alo/ahi, source/constant xc_slo/shi, control xc_bctl; waits until done
+	lda xc_clo
+	ora xc_chi
+	beq none
+w1	lda XM_SYS_CTRL+1
+	and #$60
+	bne w1
+	ldx #0
+	lda #XR_BLIT_CTRL
+	jsr xc_setxr
+	ldx #0
+	lda xc_bctl
+	jsr xc_wxr		; CTRL
+	ldx #0
+	txa
+	jsr xc_wxr		; MOD_A
+	ldx xc_shi
+	lda xc_slo
+	jsr xc_wxr		; SRC_A
+	ldx #0
+	txa
+	jsr xc_wxr		; MOD_B
+	ldx #$ff
+	txa
+	jsr xc_wxr		; SRC_B = $ffff: every nibble is written (no transparency)
+	ldx #0
+	txa
+	jsr xc_wxr		; MOD_C
+	jsr xc_wxr		; VAL_C
+	jsr xc_wxr		; MOD_D
+	ldx xc_ahi
+	lda xc_alo
+	jsr xc_wxr		; DST_D
+	lda xc_bctl		; SHIFT: first and last word masks $f, no shift: amount 0 when incrementing, 3 when decrementing
+	and #$10		; (blitter2.sv: decrementing, 0 shifts left by one nibble and 3 is the plain copy)
+	beq sh0
+	lda #3
+sh0	ldx #$ff
+	jsr xc_wxr
+	ldx #0
+	txa
+	jsr xc_wxr		; LINES - 1
+	lda xc_clo
+	sec
+	sbc #1
+	pha
+	lda xc_chi
+	sbc #0
+	tax
+	pla
+	jsr xc_wxr		; WORDS - 1: starts the blit
+	ldx #16			; the queue/busy flag may come a little later
+w2	lda XM_SYS_CTRL+1
+	and #$60
+	bne w3
+	dex
+	bne w2
+w3	lda XM_SYS_CTRL+1
+	and #$60
+	bne w3
+none	lda #0
+	sta xc_wrok
+	rts
+	.)
+
+xc_fill .(			; xc_clo/chi cells from xc_alo/ahi = blank in the current colours
+	lda #$20
+	sta xc_slo
+	lda xc_attr
+	sta xc_shi
+	lda #$03		; A constant, B constant
+	sta xc_bctl
+	jmp xc_blit
+	.)
+
+xc_copy			; xc_clo/chi words from xc_slo/shi to xc_alo/ahi, upwards
+	lda #$02		; B constant
+	sta xc_bctl
+	jmp xc_blit
+
+xc_copydn			; the same downwards (source and destination are the last words)
+	lda #$12		; B constant, decrement
+	sta xc_bctl
+	jmp xc_blit
+
+xc_a2s				; xc_slo/shi = xc_alo/ahi
+	lda xc_alo
+	sta xc_slo
+	lda xc_ahi
+	sta xc_shi
+	rts
+
+xc_adec .(			; xc_alo/ahi -= 1
+	lda xc_alo
+	bne n
+	dec xc_ahi
+n	dec xc_alo
+	rts
+	.)
+
+xc_cnt				; xc_clo/chi = A (0..255)
+	sta xc_clo
+	lda #0
+	sta xc_chi
+	rts
+
+xc_ccol .(			; A = cursor column, 80 (wrap pending) as 79
+	lda xc_col
+	cmp #COLS
+	bcc ok
+	lda #COLS-1
+ok	rts
+	.)
+
+/**************************************************************************
+ * lines
+ */
+
+xc_dl .(			; delete line Y: the lines below move up, the last line is blank
+	sty xc_t1
+	cpy #ROWS-1
+	bcs last
+	iny
+	lda #0
+	jsr xc_addr
+	jsr xc_a2s
+	ldy xc_t1
+	lda #0
+	jsr xc_addr
+	lda #ROWS-1
+	sec
+	sbc xc_t1
+	tay
+	lda xc_rowlo,y
+	sta xc_clo
+	lda xc_rowhi,y
+	sta xc_chi
+	jsr xc_copy
+last	ldy #ROWS-1
+	lda #0
+	jsr xc_addr
+	lda #COLS
+	jsr xc_cnt
+	jmp xc_fill
+	.)
+
+xc_il .(			; insert a blank line at Y: the lines from Y move down, the last one is lost
+	sty xc_t1
+	cpy #ROWS-1
+	bcs clr
+	ldy #ROWS-1
+	lda #0
+	jsr xc_addr
+	jsr xc_adec		; last word of line 28
+	jsr xc_a2s
+	ldy #ROWS
+	lda #0
+	jsr xc_addr
+	jsr xc_adec		; last word of line 29
+	lda #ROWS-1
+	sec
+	sbc xc_t1
+	tay
+	lda xc_rowlo,y
+	sta xc_clo
+	lda xc_rowhi,y
+	sta xc_chi
+	jsr xc_copydn
+clr	ldy xc_t1
+	lda #0
+	jsr xc_addr
+	lda #COLS
+	jsr xc_cnt
+	jmp xc_fill
+	.)
+
+xc_lf .(			; line feed: next line, scrolls at the bottom
+	lda #0
+	sta xc_wrok
+	ldy xc_row
+	cpy #ROWS-1
+	bcs scroll
+	inc xc_row
+	rts
+scroll	ldy #0
+	jmp xc_dl
+	.)
+
+xc_nl				; CR LF
+	lda #0
+	sta xc_col
+	jmp xc_lf
+
+xc_cls .(			; whole screen blank, cursor unchanged
+	ldy #0
+	lda #0
+	jsr xc_addr
+	lda #<COLS*ROWS
+	sta xc_clo
+	lda #>COLS*ROWS
+	sta xc_chi
+	jmp xc_fill
+	.)
+
+xc_reset .(			; working set to the power-up state
+	lda #0
+	ldx #WS-1
+l	sta xc_ws,x
+	dex
+	bpl l
+	lda #DEF_FG
+	sta xc_fgc
+	sta xc_attr
+	sta xc_wrok
+	lda #0
+	sta xc_wrok
+	rts
+	.)
+
+/**************************************************************************
+ * console.a65 interface
+ */
+
+&console_init .(		; once, before the first setscr (device 0)
+	lda #0
+	sta actdev
+	sta xc_base
+	sta xc_wrok
+	sta xc_curon
+	sta XM_WR_INCR
+	sta XM_RD_INCR
+	lda #1
+	sta XM_WR_INCR+1
+	sta XM_RD_INCR+1
+	ldx #0
+	lda #XR_PA_GFX_CTRL
+	jsr xc_setxr
+	ldx #0
+	txa
+	jsr xc_wxr		; GFX_CTRL: colour base 0, visible, tiles, 1 bpp + attribute (text)
+	lda #$0f
+	jsr xc_wxr		; TILE_CTRL: tile bank 0 (the 8x16 font), 16 lines
+	txa
+	jsr xc_wxr		; DISP_ADDR: screen 0
+	lda #COLS
+	jsr xc_wxr		; LINE_LEN
+	txa
+	jsr xc_wxr		; HV_SCROLL
+	lda #DEF_FG
+	sta xc_attr
+	lda #0
+	sta xc_alo
+	sta xc_ahi
+	sta xc_clo
+	lda #>MAX_SCREEN*$1000
+	sta xc_chi
+	jsr xc_fill		; all screens blank
+	rts
+	.)
+
+&setscr .(			; working set of curdev
+	lda curdev
+	cmp actdev
+	beq same
+	ldx actdev
+	lda xc_wsoff,x
+	tax
+	ldy #0
+s	lda xc_ws,y
+	sta xc_tab,x
+	inx
+	iny
+	cpy #WS
+	bcc s
+	lda curdev
+	sta actdev
+	tax
+	lda xc_wsoff,x
+	tax
+	ldy #0
+l	lda xc_tab,x
+	sta xc_ws,y
+	inx
+	iny
+	cpy #WS
+	bcc l
+	lda actdev
+	asl
+	asl
+	asl
+	asl
+	sta xc_base
+	lda #0
+	sta xc_wrok
+same	rts
+	.)
+
+&inivscr .(			; a screen after reset: blank, home, default colours
+	jsr xc_reset
+	jsr xc_cls
+	jsr setlin
+	clc
+	rts
+	.)
+
+&setlin	lda xc_row		; start of the input (for sendline)
+	sta xc_iz
+	lda xc_col
+	sta xc_is
+	rts
+
+&towcl	rts			; no windows
+
+&setact .(			; show screen A (X = the old one)
+	sta actscr
+	asl
+	asl
+	asl
+	asl
+	pha
+	ldx #0
+	lda #XR_PA_DISP_ADDR
+	jsr xc_setxr
+	pla
+	tax
+	lda #0
+	jmp xc_wxr
+	.)
+
+&crsron .(			; draw the cursor (the visible screen only)
+	lda xc_curon
+	bne r
+	lda xc_flags
+	and #1
+	bne r
+	jsr xc_ccol
+	ldy xc_row
+	jsr xc_addr
+	lda xc_alo
+	sta xc_calo
+	lda xc_ahi
+	sta xc_cahi
+	sta XM_RD_ADDR
+	lda xc_alo
+	sta XM_RD_ADDR+1
+	lda XM_DATA
+	sta xc_cwhi
+	lda XM_DATA+1
+	sta xc_cwlo
+	jsr xc_setwr
+	lda xc_cwhi
+	asl			; swap the colour nibbles
+	adc #$80
+	rol
+	asl
+	adc #$80
+	rol
+	sta XM_DATA
+	lda xc_cwlo
+	sta XM_DATA+1
+	lda #1
+	sta xc_curon
+	lda #0
+	sta xc_wrok
+r	rts
+	.)
+
+&crsroff .(			; restore the cell under the cursor; keeps X and Y
+	lda xc_curon
+	beq r
+	lda xc_cahi
+	sta XM_WR_ADDR
+	lda xc_calo
+	sta XM_WR_ADDR+1
+	lda xc_cwhi
+	sta XM_DATA
+	lda xc_cwlo
+	sta XM_DATA+1
+	lda #0
+	sta xc_curon
+	sta xc_wrok
+r	rts
+	.)
+
+&sendline .(			; line input mode: send the line from the input start to its last non-blank, then CR
+	lda #0			; (read from VRAM twice: the end of the line, then the characters; no line buffer in the
+	sta xc_t2		; device data, which must stay below the kernel's bss at $0800)
+	lda xc_row
+	cmp xc_iz
+	bne rd
+	lda xc_is
+	sta xc_t2		; first column to send
+rd	lda #0
+	jsr xc_rdrow
+	ldx #0
+	stx xc_t3		; end (exclusive) = 1 + the last non-blank
+r1	lda XM_DATA
+	lda XM_DATA+1
+	inx
+	cmp #" "
+	beq r2
+	stx xc_t3
+r2	cpx #COLS
+	bcc r1
+	lda xc_t2
+	cmp xc_t3
+	bcs cr
+	jsr xc_rdrow
+	ldx xc_t2
+s1	stx xc_t1
+	lda XM_DATA
+	lda XM_DATA+1
+	ldy curdev
+	ldx outstr,y
+	jsr PUTC
+	ldx xc_t1
+	inx
+	cpx xc_t3
+	bcc s1
+cr	lda #13
+	ldy curdev
+	ldx outstr,y
+	jsr PUTC
+	jsr xc_nl
+	jmp setlin
+	.)
+
+xc_rdrow			; XM_RD_ADDR = cursor row, column A
+	ldy xc_row
+	jsr xc_addr
+	lda xc_ahi
+	sta XM_RD_ADDR
+	lda xc_alo
+	sta XM_RD_ADDR+1
+	rts
+
+/**************************************************************************
+ * output
+ */
+
+&printchar .(
+	pha
+	lda xc_curon		; a screen in the background still has its cursor drawn
+	beq c0
+	jsr crsroff
+c0	pla
+	ldx xc_est
+	beq c1
+	jmp xc_esc
+c1	cmp #32
+	bcc ctrl
+	cmp #127
+	beq r
+	pha
+	lda xc_col
+	cmp #COLS
+	bcc nowrap
+	jsr xc_nl
+nowrap	pla
+	jsr xc_put
+	inc xc_col
+	lda xc_col
+	cmp #COLS
+	bcc r
+	lda #0
+	sta xc_wrok
+r	rts
+
+ctrl	cmp #13
+	bne c2
+	lda #0
+	sta xc_col
+	sta xc_wrok
+	rts
+c2	cmp #10
+	bne c3
+	jmp xc_nl
+c3	cmp #8
+	bne c4
+	jsr xc_ccol
+	beq c3r
+	sec
+	sbc #1
+c3r	sta xc_col
+	lda #0
+	sta xc_wrok
+	rts
+c4	cmp #9
+	bne c5
+	jsr xc_ccol
+	ora #7
+	cmp #COLS-1
+	bcs c4r
+	adc #1
+c4r	sta xc_col
+	lda #0
+	sta xc_wrok
+	rts
+c5	cmp #12
+	bne c6
+	jsr xc_cls
+	lda #0
+	sta xc_col
+	sta xc_row
+	sta xc_wrok
+	rts
+c6	cmp #27
+	bne r
+	lda #1
+	sta xc_est
+	rts
+	.)
+
+xc_esc .(			; A = character in escape state X
+	cpx #1
+	beq e1
+	jmp xc_csi
+e1	ldx #0
+	stx xc_est
+	cmp #"["
+	bne e2
+	lda #2
+	sta xc_est
+	lda #0
+	sta xc_np
+	sta xc_p
+	sta xc_p+1
+	sta xc_p+2
+	sta xc_p+3
+	lda xc_flags
+	and #%11111101
+	sta xc_flags
+	rts
+e2	cmp #"7"
+	bne e3
+	jmp xc_save
+e3	cmp #"8"
+	bne e4
+	jmp xc_restore
+e4	cmp #"D"
+	bne e5
+	jmp xc_lf
+e5	cmp #"E"
+	bne e6
+	jmp xc_nl
+e6	cmp #"M"
+	bne e7
+	lda #0
+	sta xc_wrok
+	ldy xc_row
+	beq e6s
+	dec xc_row
+	rts
+e6s	jmp xc_il
+e7	cmp #"c"
+	bne e8
+	jsr xc_reset
+	jmp xc_cls
+e8	rts
+	.)
+
+xc_save	lda xc_col
+	sta xc_scol
+	lda xc_row
+	sta xc_srow
+	rts
+
+xc_restore
+	lda xc_scol
+	sta xc_col
+	lda xc_srow
+	sta xc_row
+	lda #0
+	sta xc_wrok
+	rts
+
+xc_csi .(			; A = character inside ESC [
+	cmp #"0"
+	bcc nd
+	cmp #"9"+1
+	bcs nd
+	and #$0f		; digit: p = p * 10 + d (saturates at 255)
+	sta xc_t1
+	ldx xc_np
+	lda xc_p,x
+	cmp #25
+	bcs sat
+	asl
+	sta xc_t2
+	asl
+	asl
+	adc xc_t2		; * 10
+	adc xc_t1
+	bcc st
+sat	lda #255
+st	sta xc_p,x
+	rts
+nd	cmp #";"
+	bne n2
+	lda xc_np
+	cmp #3
+	bcs r
+	inc xc_np
+r	rts
+n2	cmp #"?"
+	bne n3
+	lda xc_flags
+	ora #2
+	sta xc_flags
+	rts
+n3	cmp #$40
+	bcs final
+	cmp #$20
+	bcs r			; intermediate characters: ignored
+	ldx #0			; a control character ends the sequence and is executed
+	stx xc_est
+	jmp printchar
+final	ldx #0
+	stx xc_est
+	stx xc_wrok
+	ldx #0
+f0	ldy xc_csitab,x
+	beq r
+	cmp xc_csitab,x
+	beq found
+	inx
+	inx
+	inx
+	bne f0
+found	lda xc_csitab+2,x
+	pha
+	lda xc_csitab+1,x
+	pha
+	rts			; to the handler (address - 1 in the table)
+	.)
+
+#define	CSI(c, a)	.byt c, <(a-1), >(a-1)
+xc_csitab
+	CSI("A", xc_cuu)
+	CSI("B", xc_cud)
+	CSI("C", xc_cuf)
+	CSI("D", xc_cub)
+	CSI("H", xc_cup)
+	CSI("f", xc_cup)
+	CSI("G", xc_cha)
+	CSI("d", xc_vpa)
+	CSI("J", xc_ed)
+	CSI("K", xc_el)
+	CSI("m", xc_dosgr)
+	CSI("P", xc_dch)
+	CSI("@", xc_ich)
+	CSI("X", xc_ech)
+	CSI("L", xc_ilc)
+	CSI("M", xc_dlc)
+	CSI("s", xc_save)
+	CSI("u", xc_restore)
+	CSI("h", xc_sm)
+	CSI("l", xc_rm)
+	.byt 0
+
+xc_n1 .(			; A = first parameter, at least 1
+	lda xc_p
+	bne r
+	lda #1
+r	rts
+	.)
+
+xc_cuu .(
+	jsr xc_n1
+	sta xc_t1
+	lda xc_row
+	sec
+	sbc xc_t1
+	bcs ok
+	lda #0
+ok	sta xc_row
+	rts
+	.)
+
+xc_cud .(
+	jsr xc_n1
+	clc
+	adc xc_row
+	bcs max
+	cmp #ROWS
+	bcc ok
+max	lda #ROWS-1
+ok	sta xc_row
+	rts
+	.)
+
+xc_cuf .(
+	jsr xc_n1
+	sta xc_t1
+	jsr xc_ccol
+	clc
+	adc xc_t1
+	bcs max
+	cmp #COLS
+	bcc ok
+max	lda #COLS-1
+ok	sta xc_col
+	rts
+	.)
+
+xc_cub .(
+	jsr xc_n1
+	sta xc_t1
+	jsr xc_ccol
+	sec
+	sbc xc_t1
+	bcs ok
+	lda #0
+ok	sta xc_col
+	rts
+	.)
+
+xc_cup .(			; row ; column, from 1
+	lda xc_p+1
+	jsr xc_clampc
+	sta xc_col
+	lda xc_p
+	jmp xc_vpa2
+	.)
+
+xc_cha	lda xc_p
+	jsr xc_clampc
+	sta xc_col
+	rts
+
+xc_vpa	lda xc_p
+xc_vpa2 .(
+	beq z
+	sec
+	sbc #1
+z	cmp #ROWS
+	bcc ok
+	lda #ROWS-1
+ok	sta xc_row
+	rts
+	.)
+
+xc_clampc .(			; A = parameter (from 1) -> column 0..79
+	beq z
+	sec
+	sbc #1
+z	cmp #COLS
+	bcc ok
+	lda #COLS-1
+ok	rts
+	.)
+
+xc_curaddr			; xc_alo/ahi = cursor cell
+	jsr xc_ccol
+	ldy xc_row
+	jmp xc_addr
+
+xc_ed .(			; erase in display
+	lda xc_p
+	cmp #1
+	beq start
+	bcs all
+	jsr xc_curaddr		; 0: from the cursor to the end
+	ldy xc_row
+	jsr xc_ccol
+	clc
+	adc xc_rowlo,y
+	sta xc_t1
+	lda xc_rowhi,y
+	adc #0
+	sta xc_t2		; cells before the cursor
+	lda #<COLS*ROWS
+	sec
+	sbc xc_t1
+	sta xc_clo
+	lda #>COLS*ROWS
+	sbc xc_t2
+	sta xc_chi
+	jmp xc_fill
+start	ldy xc_row		; 1: from the start to the cursor
+	jsr xc_ccol
+	sec			; + 1
+	adc xc_rowlo,y
+	sta xc_clo
+	lda xc_rowhi,y
+	adc #0
+	sta xc_chi
+	ldy #0
+	lda #0
+	jsr xc_addr
+	jmp xc_fill
+all	jmp xc_cls
+	.)
+
+xc_el .(			; erase in line
+	lda xc_p
+	cmp #1
+	beq start
+	bcs all
+	jsr xc_curaddr		; 0: cursor to the end of the line
+	jsr xc_ccol
+	sta xc_t1
+	lda #COLS
+	sec
+	sbc xc_t1
+	jsr xc_cnt
+	jmp xc_fill
+start	jsr xc_ccol		; 1: start of the line to the cursor
+	clc
+	adc #1
+	jsr xc_cnt
+	ldy xc_row
+	lda #0
+	jsr xc_addr
+	jmp xc_fill
+all	ldy xc_row		; 2: the whole line
+	lda #0
+	jsr xc_addr
+	lda #COLS
+	jsr xc_cnt
+	jmp xc_fill
+	.)
+
+xc_nrest .(			; A = min(first parameter (at least 1), columns from the cursor to the end); xc_t3 = cursor column
+	jsr xc_ccol
+	sta xc_t3
+	lda #COLS
+	sec
+	sbc xc_t3
+	sta xc_t2
+	jsr xc_n1
+	cmp xc_t2
+	bcc ok
+	lda xc_t2
+ok	sta xc_t1
+	rts
+	.)
+
+xc_ech .(			; erase n characters
+	jsr xc_nrest
+	jsr xc_curaddr
+	lda xc_t1
+	jsr xc_cnt
+	jmp xc_fill
+	.)
+
+xc_dch .(			; delete n characters: the rest of the line moves left
+	jsr xc_nrest
+	lda xc_t3
+	clc
+	adc xc_t1
+	ldy xc_row
+	jsr xc_addr
+	jsr xc_a2s		; source: cursor + n
+	jsr xc_curaddr
+	lda xc_t2
+	sec
+	sbc xc_t1
+	jsr xc_cnt		; (80 - col) - n words
+	jsr xc_copy
+	lda #COLS
+	sec
+	sbc xc_t1
+	ldy xc_row
+	jsr xc_addr		; the last n cells
+	lda xc_t1
+	jsr xc_cnt
+	jmp xc_fill
+	.)
+
+xc_ich .(			; insert n blanks at the cursor: the rest of the line moves right
+	jsr xc_nrest
+	lda #COLS-1
+	sec
+	sbc xc_t1
+	ldy xc_row
+	jsr xc_addr
+	jsr xc_a2s		; source: last word that is kept
+	lda #COLS-1
+	ldy xc_row
+	jsr xc_addr		; destination: last cell
+	lda xc_t2
+	sec
+	sbc xc_t1
+	jsr xc_cnt
+	jsr xc_copydn
+	jsr xc_curaddr
+	lda xc_t1
+	jsr xc_cnt
+	jmp xc_fill
+	.)
+
+xc_ilc .(			; insert n lines at the cursor line
+	jsr xc_n1
+	sta xc_t3
+l	ldy xc_row
+	jsr xc_il
+	dec xc_t3
+	bne l
+	lda #0
+	sta xc_col
+	rts
+	.)
+
+xc_dlc .(			; delete n lines at the cursor line
+	jsr xc_n1
+	sta xc_t3
+l	ldy xc_row
+	jsr xc_dl
+	dec xc_t3
+	bne l
+	lda #0
+	sta xc_col
+	rts
+	.)
+
+xc_sm	lda #%11111110		; ESC [ ? 25 h: cursor on
+	.byt $2c
+xc_rm	lda #%11111111		; ESC [ ? 25 l: cursor off
+	.(
+	ldx xc_p
+	cpx #25
+	bne r
+	tay
+	lda xc_flags
+	and #2			; only with '?'
+	beq r
+	tya
+	and #1
+	sta xc_t1
+	lda xc_flags
+	and #%11111110
+	ora xc_t1
+	sta xc_flags
+r	rts
+	.)
+
+xc_dosgr .(			; colours
+	ldx #0
+l	stx xc_t3
+	lda xc_p,x
+	jsr xc_sgr1
+	ldx xc_t3
+	inx
+	cpx xc_np
+	bcc l
+	beq l
+	ldx xc_flags		; attr from the state
+	lda xc_fgc
+	sta xc_t1		; foreground
+	txa
+	and #4
+	beq nb
+	lda xc_t1		; bold: the bright colour
+	ora #8
+	sta xc_t1
+nb
+	lda xc_bgc
+	sta xc_t2		; background
+	txa
+	and #8
+	beq nr
+	lda xc_t1
+	ldx xc_t2
+	stx xc_t1
+	sta xc_t2
+nr	lda xc_t2
+	asl
+	asl
+	asl
+	asl
+	ora xc_t1
+	sta xc_attr
+	rts
+	.)
+
+xc_sgr1 .(			; one SGR parameter in A
+	cmp #0
+	bne s1
+	lda #DEF_FG
+	sta xc_fgc
+	lda #0
+	sta xc_bgc
+	lda xc_flags
+	and #%11110011
+	sta xc_flags
+	rts
+s1	cmp #1
+	bne s2
+	lda xc_flags
+	ora #4
+	sta xc_flags
+	rts
+s2	cmp #22
+	bne s3
+	lda xc_flags
+	and #%11111011
+	sta xc_flags
+	rts
+s3	cmp #7
+	bne s4
+	lda xc_flags
+	ora #8
+	sta xc_flags
+	rts
+s4	cmp #27
+	bne s5
+	lda xc_flags
+	and #%11110111
+	sta xc_flags
+	rts
+s5	cmp #39
+	bne s6
+	lda #DEF_FG
+	sta xc_fgc
+	rts
+s6	cmp #49
+	bne s7
+	lda #0
+	sta xc_bgc
+	rts
+s7	cmp #30
+	bcc r
+	cmp #38
+	bcs s8
+	tax
+	lda xc_ansi-30,x
+	sta xc_fgc
+	rts
+s8	cmp #40
+	bcc r
+	cmp #48
+	bcs s9
+	tax
+	lda xc_ansi-40,x
+	sta xc_bgc
+	rts
+s9	cmp #90
+	bcc r
+	cmp #98
+	bcs s10
+	tax
+	lda xc_ansi-90,x
+	ora #8
+	sta xc_fgc
+	rts
+s10	cmp #100
+	bcc r
+	cmp #108
+	bcs r
+	tax
+	lda xc_ansi-100,x
+	ora #8
+	sta xc_bgc
+r	rts
+	.)
+
+/**************************************************************************
+ * keyboard
+ */
+
+#ifdef USBHID_EVENT
+#include "devices/kbd_usbhid.a65"
+#else
+&getkey	sec			; no keyboard in this SoC
+	rts
+#endif
+
+	.)

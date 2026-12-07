@@ -1,0 +1,224 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    USB keyboard for the Xosera console (devices/con_xosera.a65): getkey for
+    devices/console.a65. The gateware (gateware/usb_hid.py) turns the
+    keyboard's reports into events in a FIFO, CSR usbhid_event: usage
+    [7:0], modifiers [15:8] (bit 0 left Ctrl, 1 left Shift, 2 left Alt,
+    3 left GUI, 4-7 the right ones), pressed [16], repeat [17], valid [31];
+    writing usbhid_next removes the event. Key repeat is done there.
+
+    German layout (the font is the Atari ST character set: umlauts and the
+    other non-ASCII characters have their ST codes). Dead keys (^, ´, `)
+    are plain keys. Caps Lock toggles the case of A-Z. Ctrl with a letter
+    gives 1..26. Cursor and editing keys send what a VT100/xterm sends.
+    Alt+F1..F4 shows video1..video4 (no character).
+
+    getkey: carry clear, A = character, X = 0 (no shift state for
+    console.a65's switch key), Y = 0; carry set if there is none. A key
+    that sends several characters gives one per call.
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+	.(
+
+	.data
+kb_buf	.dsb 5			; the longest: ESC [ 1 5 ~
+kb_len	.byt 0
+kb_pos	.byt 0
+kb_use	.byt 0
+kb_mod	.byt 0
+kb_fl	.byt 0
+kb_caps	.byt 0
+kb_n	.byt 0
+	.text
+
+&&getkey .(		; (two block levels: this file is included inside con_xosera.a65's block)
+	ldx kb_pos
+	cpx kb_len
+	bcs ev
+	lda kb_buf,x
+	inc kb_pos
+	ldx #0
+	ldy #0
+	clc
+	rts
+ev	lda #16			; at most 16 events per call
+	sta kb_n
+next	lda USBHID_EVENT	; byte 0 first: latches the word
+	sta kb_use
+	lda USBHID_EVENT+1
+	sta kb_mod
+	lda USBHID_EVENT+2
+	sta kb_fl
+	lda USBHID_EVENT+3
+	bpl none		; bit 31: valid
+	sta USBHID_NEXT+3	; byte 3 commits the write: removes the event
+	lda kb_fl
+	lsr			; pressed (or repeat)?
+	bcc skip
+	jsr kb_xlate
+	lda kb_len
+	bne getkey
+skip	dec kb_n
+	bne next
+none	ldx #0
+	ldy #0
+	sec
+	rts
+	.)
+
+kb_xlate .(			; kb_use / kb_mod -> kb_buf, kb_len (kb_pos = 0)
+	lda #0
+	sta kb_len
+	sta kb_pos
+	lda kb_use
+	cmp #$39		; Caps Lock
+	bne k1
+	lda kb_caps
+	eor #1
+	sta kb_caps
+	rts
+k1	cmp #$3a		; Alt + F1..F4: show video1..video4
+	bcc k2
+	cmp #$3e
+	bcs k2
+	lda kb_mod
+	and #$04		; left Alt
+	beq k2
+	lda kb_use
+	sec
+	sbc #$3a
+	cmp actscr
+	beq r
+	pha
+	jsr crsroff
+	pla
+	ldx actscr
+	jmp setact
+k2	ldx #0			; keys that send ESC sequences
+s0	lda kb_seq,x
+	beq k3
+	cmp kb_use
+	beq sf
+s1	inx
+	lda kb_seq,x
+	bne s1
+	inx
+	bne s0
+sf	lda #27
+	ldy #0
+	sta kb_buf,y
+	iny
+s2	inx
+	lda kb_seq,x
+	beq sd
+	sta kb_buf,y
+	iny
+	bne s2
+sd	sty kb_len
+r	rts
+
+k3	lda kb_use		; keypad
+	cmp #$54
+	bcc k4
+	cmp #$64
+	bcs k4
+	tax
+	lda kb_kp-$54,x
+	jmp out
+
+k4	cmp #$64		; the ISO key left of Y (< > |)
+	bne k5
+	lda #$38-4+1
+	bne k6
+k5	cmp #$04
+	bcc r
+	cmp #$39
+	bcs r
+	sec
+	sbc #4
+k6	tax			; table index
+	lda kb_mod
+	and #$40		; right Alt = AltGr
+	beq k7
+	ldy #0
+a0	lda kb_altgr,y
+	beq r
+	cmp kb_use
+	beq af
+	iny
+	iny
+	bne a0
+af	lda kb_altgr+1,y
+	jmp out
+k7	lda kb_mod
+	and #$22		; Shift
+	beq k8
+	lda kb_shift,x
+	jmp k9
+k8	lda kb_norm,x
+k9	sta kb_buf
+	ora #$20		; a letter?
+	cmp #"a"
+	bcc nl
+	cmp #"z"+1
+	bcs nl
+	lda kb_caps		; Caps Lock: the other case
+	beq nc
+	lda kb_buf
+	eor #$20
+	sta kb_buf
+nc	lda kb_mod
+	and #$11		; Ctrl
+	beq nl
+	lda kb_buf
+	and #$1f
+	sta kb_buf
+nl	lda kb_buf
+out	sta kb_buf
+	lda #1
+	sta kb_len
+	rts
+	.)
+
+/* usages $04-$38, then $64 */
+kb_norm	.byt "abcdefghijklmnopqrstuvwxzy"
+	.byt "1234567890"
+	.byt 13, 27, 8, 9, " "
+	.byt $9e, $27, $81, "+", "#", "#", $94, $84, $5e, ",", ".", "-"
+	.byt "<"
+kb_shift .byt "ABCDEFGHIJKLMNOPQRSTUVWXZY"
+	.byt "!", $22, $dd, "$%&/()="
+	.byt 13, 27, 8, 9, " "
+	.byt "?", "`", $9a, "*", $27, $27, $99, $8e, $f8, ";", ":", "_"
+	.byt ">"
+kb_altgr .byt $14, "@", $24, "{", $25, "[", $26, "]", $27, "}", $2d, $5c, $30, "~", $64, "|", $10, $e6, $1f, $fd, $20, $fe, 0
+kb_kp	.byt "/*-+", 13, "1234567890,"
+
+/* usage, the characters after ESC, 0 */
+kb_seq	.byt $3a, "OP", 0, $3b, "OQ", 0, $3c, "OR", 0, $3d, "OS", 0
+	.byt $3e, "[15~", 0, $3f, "[17~", 0, $40, "[18~", 0, $41, "[19~", 0
+	.byt $42, "[20~", 0, $43, "[21~", 0, $44, "[23~", 0, $45, "[24~", 0
+	.byt $49, "[2~", 0, $4a, "[H", 0, $4b, "[5~", 0, $4c, "[3~", 0, $4d, "[F", 0, $4e, "[6~", 0
+	.byt $4f, "[C", 0, $50, "[D", 0, $51, "[B", 0, $52, "[A", 0
+	.byt 0
+
+	.)

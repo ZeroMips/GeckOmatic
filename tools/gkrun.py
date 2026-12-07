@@ -34,7 +34,7 @@ OSDIR = os.path.join(WORK, "os")
 GATEWARE = VSIM = SIM_ARGS = FLOPPY = None
 
 
-def select_sim(trace_adr, floppy=None, trace_sample=0):
+def select_sim(trace_adr, floppy=None, trace_sample=0, xosera=False):
     """The normal simulator, or (with --trace-adr) a separate build that logs every access to the given CPU addresses; with --floppy one that has the floppy drive model (a separate build per disk format:
     the image is only the initial content of the model's memory region, gkrun replaces it before every run)."""
     global SIM, GATEWARE, VSIM, SIM_ARGS, FLOPPY, OSDIR
@@ -50,11 +50,36 @@ def select_sim(trace_adr, floppy=None, trace_sample=0):
         FLOPPY = data.ljust(kb * 1024, b"\xe5")
         name += "_floppy%d" % kb
         SIM_ARGS += ["--floppy-image", floppy]
+    if xosera:
+        # Xosera (and with it the GeckOS console video1..video4, devices/con_xosera.a65); the simulator rewrites the VRAM into
+        # gateware/vram_dump_live.mem every XOSERA_DUMP_EVERY pixel clocks (read it with read_screen)
+        name += "_xosera"
+        SIM_ARGS += ["--with-xosera", "--dump-vram-every", str(XOSERA_DUMP_EVERY)]
     SIM = os.path.join(WORK, name)
     OSDIR = os.path.join(WORK, "os" if name == "sim" else "os_" + name[4:].lstrip("_"))      # the OS is built per csr.csv (a variant has other CSRs): own directory, no stale csr.i65
     GATEWARE = os.path.join(SIM, "gateware")
     VSIM = os.path.join(GATEWARE, "obj_dir", "Vsim")
 BIN = os.path.join(WORK, "bin")
+XOSERA_DUMP_EVERY = 1 << 19      # pixel clocks (sys / 3) between two VRAM dumps: about 30 ms of simulated time
+
+
+def read_vram():
+    """The last complete VRAM dump of an --xosera simulator (32K words), or None if there is none yet."""
+    try:
+        lines = open(os.path.join(GATEWARE, "vram_dump_live.mem")).read().split()
+    except FileNotFoundError:
+        return None
+    words = [int(w, 16) for w in lines if not w.startswith("//")]
+    return words if len(words) == 32768 else None      # the simulator may be writing it
+
+
+def read_screen(page=0, vram=None):
+    """The text of GeckOS console page `page` (video1 = 0): 30 lines of 80 characters, trailing blanks removed; [] if there is no dump yet."""
+    vram = vram or read_vram()
+    if vram is None:
+        return []
+    base = page * 0x1000
+    return ["".join(chr(vram[base + r * 80 + c] & 0xff) for c in range(80)).rstrip(" \0") for r in range(30)]
 
 
 def run(cmd, **kw):
@@ -196,9 +221,10 @@ def main():
     ap.add_argument("--rebuild-sim", action="store_true", help="regenerate and recompile the simulator")
     ap.add_argument("--trace-adr", action="append", default=[], metavar="ADDR", help="debugging: log every access to this CPU address (a separate simulator build; lines `A6502 <adr> <R|W> <data>`)")
     ap.add_argument("--trace-sample", type=int, default=0, metavar="K", help="profiling: log 256 6502 accesses out of every 2**K (a separate simulator build); the whole console text, trace lines included, goes to --log")
+    ap.add_argument("--xosera", action="store_true", help="a simulator with Xosera: GeckOS gets the console video1..video4 (with its own lsh on video1); the screen is printed at the end")
     ap.add_argument("--log", metavar="FILE", help="write the whole console text of the run to this file")
     args = ap.parse_args()
-    select_sim(args.trace_adr, args.floppy, args.trace_sample)
+    select_sim(args.trace_adr, args.floppy, args.trace_sample, args.xosera)
 
     ensure_sim(args.rebuild_sim)
     files = build_programs(args.sources) + [os.path.abspath(f) for f in args.file]
@@ -246,6 +272,10 @@ def main():
                 print("gkrun: no prompt after %r within %.0f s" % (cmd, args.timeout))
                 status = 1
                 break
+        if args.xosera:
+            time.sleep(3)      # a VRAM dump after the last output
+            print("gkrun: video%d (Xosera VRAM):" % 1)
+            print("\n".join("|" + l for l in read_screen(0)))
     finally:
         con.stop()
         if args.log:

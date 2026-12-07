@@ -18,7 +18,7 @@ from xosera_host import XoseraHost
 from xosera_rtl  import prepare_rtl
 
 class Xosera(LiteXModule):
-    def __init__(self, platform, bridge, gateware_dir, vram_bits=15, cd_pix="pix", dump_vram_cycles=None):
+    def __init__(self, platform, bridge, gateware_dir, vram_bits=15, cd_pix="pix", dump_vram_cycles=None, dump_vram_every=None):
         # Scanout (pixel clock domain).
         self.red   = Signal(4)
         self.green = Signal(4)
@@ -31,7 +31,7 @@ class Xosera(LiteXModule):
 
         # # #
 
-        files, include = prepare_rtl(gateware_dir, vram_bits=vram_bits, dump_vram_cycles=dump_vram_cycles)
+        files, include = prepare_rtl(gateware_dir, vram_bits=vram_bits, dump_vram_cycles=dump_vram_cycles, dump_vram_every=dump_vram_every)
         platform.add_verilog_include_path(include)
         for f in files:
             platform.add_source(f)

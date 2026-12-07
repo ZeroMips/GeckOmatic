@@ -37,7 +37,7 @@ def _patch(path, subs):
             raise RuntimeError(f"{path}: patch {pattern!r} applied {n} times, expected {expected} (is third_party/xosera at bbae403?)")
     open(path, "w").write(text)
 
-def prepare_rtl(gateware_dir, vram_bits=15, src=XOSERA, dump_vram_cycles=None):
+def prepare_rtl(gateware_dir, vram_bits=15, src=XOSERA, dump_vram_cycles=None, dump_vram_every=None):
     """Copies and patches the RTL. Returns the list of source files (xosera_pkg.sv first) and the include directory."""
     rtl = os.path.join(src, "rtl")
     dst = os.path.join(gateware_dir, "xosera_rtl")
@@ -64,6 +64,12 @@ def prepare_rtl(gateware_dir, vram_bits=15, src=XOSERA, dump_vram_cycles=None):
         ])
         _patch(os.path.join(dst, "coppermem.sv"), [        # the copper memory (two instances, even and odd words: the file name has the instance path)
             (r"^endmodule", f"integer dump_cycle = 0;\nalways @(posedge clk) begin\n    dump_cycle <= dump_cycle + 1;\n    if (dump_cycle == {dump_vram_cycles}) $writememh($sformatf(\"copper_%m.mem\"), bram);\nend\n\nendmodule"),
+        ])
+    if dump_vram_every:
+        # simulation only: rewrite vram_dump_live.mem every that many pixel clocks (a test reads the screen while the system runs; a reader
+        # can see a file that is being written: check for the full 32K lines)
+        _patch(os.path.join(dst, "vram.sv"), [
+            (r"^endmodule", f"integer dump_every = 0;\nalways @(posedge clk) begin\n    dump_every <= (dump_every == {dump_vram_every - 1}) ? 0 : dump_every + 1;\n    if (dump_every == {dump_vram_every - 1}) $writememh(\"vram_dump_live.mem\", memory);\nend\n\nendmodule"),
         ])
     _patch(os.path.join(dst, "copper.sv"), [
         (r"logic \[C_PC:0\] coppermem_rd_addr_o", "logic [xv::COPP_W-1:0] coppermem_rd_addr_o"),

@@ -2,7 +2,7 @@
 
     GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
 
-    Device block: the LiteX UART is device 0 (the console), then the null device.
+    Device block: the LiteX UART is device 0 (the console), then the null device, then (with Xosera) video1..video4.
     Layout as in arch/csa65/devices/csadev.a65 by Andre Fachat.
 
     Copyright (C) 2026 Dirk Eibach
@@ -35,6 +35,11 @@ devstart
 -sernr = "1"
 #include  "devices/ser_litex.a65"
 #include  "devices/nulldev.a65"
+#ifdef LX_XOSERA
+/* video1..video4 (devices 2-5): console on the Xosera screen, USB keyboard (docs/PLAN-xosera-console.md) */
+#define	CONSOLE_DEVICE	"devices/con_xosera.a65"
+#include  "devices/console.a65"
+#endif
 #ifdef LX_ETH
 #include  "devices/eth_litex.a65"
 #endif

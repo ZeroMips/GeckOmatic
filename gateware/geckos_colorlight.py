@@ -31,7 +31,7 @@ from litex.gen import *
 
 from litex_boards.platforms import colorlight_i5, colorlight_5a_75b
 
-from litex.build.generic_platform import Subsignal, Pins, IOStandard
+from litex.build.generic_platform import Subsignal, Pins, IOStandard, Misc
 from litex.build.io import DDROutput
 from litex.soc.cores.clock import ECP5PLL
 from litex.soc.integration.soc_core import SoCCore
@@ -75,17 +75,31 @@ FLOPPY_PMOD = [("floppy", 0,
     IOStandard("LVCMOS33"),
 )]
 
+# MuseLab PMOD-USBHOST v1.0 (two USB-A jacks, bare D+/D-; silkscreen, photo 2026-12-06): one header row reads "3V3 GND NC NC U1N U2N", the other
+# "3V3 GND NC NC U1P U2P". On the i9 (Pmod F, 2026-12-06) the P row turned out to be pins 1-6: an idle low-speed keyboard read dm 0 dp 1 with the
+# N row taken as pins 1-6 and enumerated after the swap. So U2P pmod:0, U1P pmod:1, U2N pmod:4, U1N pmod:5; jack 1 (the keyboard) on Pmod pins 2/8.
+# The CSR `usbhid_ctrl.swap` (gateware/usb_hid.py) still exchanges D+ and D- at run time; `usbhid_status.dm` reads 1 with an idle low-speed device in
+# the right order. No pull-down resistors are visible on the board: the FPGA's pull-downs (PULLMODE=DOWN) stand in for the host's 15k.
+def usb_host_pmod(port):
+    return [("usb_host", 0,
+        Subsignal("dp", Pins(f"{port}:1")),     # U1P
+        Subsignal("dm", Pins(f"{port}:5")),     # U1N
+        IOStandard("LVCMOS33"), Misc("PULLMODE=DOWN")),
+    ]
+
 # CRG ----------------------------------------------------------------------------------------------
 
 class ColorlightCRG(LiteXModule):
     """sys and sys_ps (the SDRAM clock, 180 degrees) from the 25 MHz clock, plus the 25 MHz `init` clock (the Xosera pixel clock, as on the Versa)."""
-    def __init__(self, platform, sys_clk_freq, with_hdmi=False):
+    def __init__(self, platform, sys_clk_freq, with_hdmi=False, with_usb=False):
         self.rst        = Signal()
         self.cd_sys     = ClockDomain()
         self.cd_sys_ps  = ClockDomain()
         self.cd_init    = ClockDomain()
         if with_hdmi:
             self.cd_init5x = ClockDomain()    # 5x the pixel clock (DDR: 10 bits per pixel) for the TMDS serializers of the GPDI/HDMI connector
+        if with_usb:
+            self.cd_usb = ClockDomain()       # 12 MHz for the USB HID host (gateware/usb_hid.py)
 
         # # #
 
@@ -101,6 +115,14 @@ class ColorlightCRG(LiteXModule):
         pll.create_clkout(self.cd_init,   25e6)
         if with_hdmi:
             pll.create_clkout(self.cd_init5x, 125e6)
+        if with_usb and not with_hdmi:
+            pll.create_clkout(self.cd_usb, 12e6, margin=0)   # USB low speed allows 1.5 %, the core divides by 8
+        elif with_usb:
+            # all four outputs of the first PLL are taken (sys, sys_ps, init, init5x): a second PLL (the LFE5U-45 has four) for the 12 MHz
+            self.pll_usb = pll_usb = ECP5PLL()
+            self.comb += pll_usb.reset.eq(~rst_n | self.rst)
+            pll_usb.register_clkin(clk25, 25e6)
+            pll_usb.create_clkout(self.cd_usb, 12e6, margin=0)
 
         # SDRAM clock
         self.specials += DDROutput(1, 0, platform.request("sdram_clock"), ClockSignal("sys_ps"))
@@ -109,6 +131,7 @@ class ColorlightCRG(LiteXModule):
 
 class GeckOSColorlightSoC(SoCCore):
     csr_map = dict(CSR_PAGES)  # Pinned CSR pages: the 6502 slots.
+    csr_map["usbhid"] = csr_map.pop("pcie_msi")  # USB keyboard: slot 9 (no PCIe on this board)
     csr_map["floppy"] = csr_map.pop("ddrphy")   # the 6502 reaches CSR slots 0-14 only: the floppy reader takes the slot of the DDR3 PHY, which this board does not have (page 22 would be host-only)
 
     def add_udp_video_core(self, phy, cpu_ip, video_ip, video_mac):
@@ -149,9 +172,9 @@ class GeckOSColorlightSoC(SoCCore):
         self.add_ethernet_timing_constraints(phy)
 
     def __init__(self, platform, sys_clk_freq=int(50e6), uart_baudrate=1000000, flash_clk_freq=25e6, firmware=None, with_ethernet=False, with_etherbone=False, eth_phy=0,
-                 eth_ip="192.168.1.50", eth_tx_buffer=True, eth_sys_datapath=True, rmw_ram=True, with_hdmi=False, eth_diag=False, with_udp_video=False, udp_video_ip="192.168.109.65", udp_video_mac=0x024745434b31, eth_inband=False, eth_fixed_1g=False, eth_tx_delay=0.0, eth_rx_delay=2.0, board="i9", bus_trace_depth=1024, with_xosera=False, with_floppy=False, with_bootrom=False, sdram_cache_words=2048, output_dir="build/geckos_colorlight"):
+                 eth_ip="192.168.1.50", eth_tx_buffer=True, eth_sys_datapath=True, rmw_ram=True, with_hdmi=False, eth_diag=False, with_udp_video=False, udp_video_ip="192.168.109.65", udp_video_mac=0x024745434b31, eth_inband=False, eth_fixed_1g=False, eth_tx_delay=0.0, eth_rx_delay=2.0, board="i9", bus_trace_depth=1024, with_xosera=False, with_floppy=False, with_bootrom=False, sdram_cache_words=2048, with_usb_hid=False, usb_pmod="pmodf", output_dir="build/geckos_colorlight"):
         assert not with_hdmi or (with_xosera and board == "i9"), "--with-hdmi needs --with-xosera and the i9 board"
-        self.crg = ColorlightCRG(platform, sys_clk_freq, with_hdmi=with_hdmi)
+        self.crg = ColorlightCRG(platform, sys_clk_freq, with_hdmi=with_hdmi, with_usb=with_usb_hid)
 
         SoCCore.__init__(self, platform, sys_clk_freq,
             cpu_type      = None,
@@ -256,6 +279,7 @@ class GeckOSColorlightSoC(SoCCore):
                 platform.add_extension(DVI_PMOD)
                 dvi = platform.request("dvi_pmod")
                 self.xosera = xosera = Xosera(platform, self.cpu_bridge, os.path.join(os.path.abspath(output_dir), "gateware"), cd_pix="init")
+                self.add_constant("XOSERA_BASE", 0xEFA0)   # 6502 address of the Xosera registers: GeckOS builds its console (os/Makefile LX_XOSERA)
                 self.sync.init += [
                     dvi.r.eq(xosera.red), dvi.g.eq(xosera.green), dvi.b.eq(xosera.blue),
                     dvi.hs.eq(xosera.hsync), dvi.vs.eq(xosera.vsync), dvi.de.eq(xosera.de),
@@ -303,6 +327,12 @@ class GeckOSColorlightSoC(SoCCore):
             self.floppy = FloppyReader(platform.request("floppy"), sys_clk_freq, ram_base=self.bus.regions["main_ram"].origin)
             self.bus.add_master(name="floppy", master=self.floppy.bus)
 
+        # USB keyboard on jack 1 of the PMOD-USBHOST (gateware/usb_hid.py, CSR page `usbhid`; docs/PLAN-xosera-console.md).
+        if with_usb_hid:
+            from usb_hid import UsbHidHost
+            platform.add_extension(usb_host_pmod(usb_pmod))
+            self.usbhid = UsbHidHost(platform, platform.request("usb_host"), sys_clk_freq, os.path.join(os.path.abspath(output_dir), "gateware"))
+
         # LED (active low): heartbeat. On the 5A-75B the LED pin is the UART tx.
         if board == "i9":
             led = platform.request("user_led_n")
@@ -325,6 +355,8 @@ def main():
     parser.add_argument("--bus-trace-depth", default=1024, type=int, help="Records of the 6502 bus trace buffer (0 = none).")
     parser.add_argument("--with-xosera",     action="store_true", help="Xosera video on the DVI Pmod, Pmod ports D and E (needs --with-6502).")
     parser.add_argument("--with-floppy",     action="store_true", help="PC floppy drive on the pmod-floppy Pmod, extension board Pmod port G (read only, docs/FLOPPY.md).")
+    parser.add_argument("--with-usb-hid",    action="store_true", help="USB keyboard on jack 1 of the PMOD-USBHOST (low-speed HID host, 12 MHz clock; CSR page usbhid; docs/PLAN-xosera-console.md).")
+    parser.add_argument("--usb-pmod",        default="pmodf", choices=["pmodf", "pmodi", "pmodk", "pmodl"], help="Extension board Pmod port of the PMOD-USBHOST.")
     parser.add_argument("--with-bootrom",    action="store_true", help="Boot ROM overlay on $FF00-$FFFF: after every 6502 reset it loads the BIOS (boot firmware) from the BIOS record in the flash (tools/flash_image.py --bios) and starts it; without a record the BRAM's own vector is used (gateware/bootrom.py).")
     parser.add_argument("--sdram-cache-words", type=int, default=2048, help="main RAM cache of the CPU bridge, in 32 bit words (a power of two, at least 2048; 0 = none): hits take 2 clocks instead of about 12 (docs/measurements.md)")
     parser.add_argument("--with-ethernet",   action="store_true", help="LiteEth MAC on one of the two RGMII PHYs.")
@@ -379,6 +411,8 @@ def main():
         with_floppy     = args.with_floppy,
         with_bootrom    = args.with_bootrom,
         sdram_cache_words = args.sdram_cache_words,
+        with_usb_hid    = args.with_usb_hid,
+        usb_pmod        = args.usb_pmod,
         output_dir      = args.output_dir,
     )
     builder = Builder(soc, output_dir=args.output_dir, csr_csv=os.path.join(args.output_dir, "csr.csv"))
