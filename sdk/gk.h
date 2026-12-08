@@ -31,6 +31,7 @@ struct gk_iov {
 
 int gk_putc(char fd, char c);
 int gk_getc(char fd);
+int gk_getc_nb(char fd);                             /* does not block: the byte, GK_E_EOF, or another error if nothing is there yet */
 int gk_open(const char *name, char mode);
 int gk_close(char fd);
 int gk_read(int fd, void *buf, unsigned len);       /* bytes read (0 at the end of the file) or an error */

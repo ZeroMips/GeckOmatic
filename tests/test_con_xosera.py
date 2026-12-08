@@ -10,6 +10,7 @@
 #   RUN_SIM=1 python3 -m pytest -q tests/test_con_xosera.py    # + the simulation (about 3 minutes)
 
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -18,6 +19,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 COLS, ROWS, DEF_FG = 80, 30, 7
+XOBOING = os.path.join(ROOT, "build", "xoboing")
 ANSI = [0, 4, 2, 6, 1, 5, 3, 7]      # ANSI colour -> Xosera's default (CGA order) palette
 
 
@@ -257,6 +259,46 @@ ANSI2 = ("".join("line %02d %s\n" % (i, "-" * i) for i in range(40))
          + f"{E}20;10H{E}J{E}3;10H{E}1J{E}30;1H\x1bD\x1bDend")
 
 
+SPLASH_ROW, SPLASH_COL = 8, 10
+SPLASH_FONT = {
+    "G": [".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."],
+    "e": [".....", ".....", ".###.", "#...#", "#####", "#....", ".###."],
+    "c": [".....", ".....", ".###.", "#...#", "#....", "#...#", ".###."],
+    "k": ["#....", "#....", "#..#.", "#.#..", "##...", "#.#..", "#..#."],
+    "O": [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+    "m": [".....", ".....", "##.#.", "#.#.#", "#.#.#", "#.#.#", "#.#.#"],
+    "a": [".....", ".....", ".###.", "....#", ".####", "#...#", ".####"],
+    "t": [".#...", ".#...", "####.", ".#...", ".#...", ".#..#", "..##."],
+    "i": ["..#..", ".....", ".##..", "..#..", "..#..", "..#..", ".###."],
+}
+
+
+def splash_cells():
+    """{cell index: word} of the splash (con_xosera.a65 xc_splash): every logo cell is glyph 1 (upper half block), foreground =
+    the top pixel's colour, background = the bottom one's; Geck light green (10), O yellow (14), matic light cyan (11)."""
+    cells = {}
+    for i, (ch, col) in enumerate(zip("GeckOmatic", [10] * 4 + [14] + [11] * 5)):
+        rows = SPLASH_FONT[ch] + ["....."]
+        for r in range(4):
+            for x in range(6):
+                top = x < 5 and rows[2 * r][x] == "#"
+                bot = x < 5 and rows[2 * r + 1][x] == "#"
+                cells[(SPLASH_ROW + r) * COLS + SPLASH_COL + 6 * i + x] = ((col if bot else 0) << 12) | ((col if top else 0) << 8) | 1
+    for row, text, colour in ((SPLASH_ROW + 6, "6502  *  GeckOS/A65  *  LiteX  *  Xosera", 7), (SPLASH_ROW + 9, "starting ...", 8)):
+        c0 = 40 - len(text) // 2
+        for j, ch in enumerate(text):
+            cells[row * COLS + c0 + j] = colour << 8 | ord(ch)
+    return cells
+
+
+def vram_sum(words):
+    """The checksum of `xoboing -c` (rotate left by one, xor the word)."""
+    s = 0
+    for w in words:
+        s = ((s << 1 | s >> 15) & 0xffff) ^ w
+    return s
+
+
 class TestModel(unittest.TestCase):
     def test_simple_lines(self):
         t = Term().write(b"ab\ncd\x1b[2;5Hx\x1b[31my")
@@ -285,10 +327,21 @@ class TestConXoseraSim(unittest.TestCase):
         for name, text in (("ansi1.txt", ANSI1), ("ansi2.txt", ANSI2)):
             files.append(os.path.join(d, name))
             open(files[-1], "wb").write(text.encode("latin-1"))
+        subprocess.run(["make", "-C", os.path.join(ROOT, "demos", "xoboing"), "gk", "OUT=" + XOBOING], check=True, stdout=subprocess.DEVNULL)
+        files.append(os.path.join(XOBOING, "gk", "xoboing"))
         gkrun.select_sim([], xosera=True)
         gkrun.ensure_sim(False)
         gkrun.write_images(gkrun.build_os(files))
         cls.con = gkrun.Console()
+        # the splash on video1, before any output there (the VRAM is dumped every half million pixel clocks)
+        cls.splash = None
+        end = time.time() + 240
+        while time.time() < end and cls.splash is None:
+            cls.con.pump()
+            v = gkrun.read_vram()
+            if v and "starting ..." in gkrun.read_screen(0, v)[SPLASH_ROW + 9]:
+                cls.splash = v
+            time.sleep(0.5)
         assert cls.con.wait_for(r"sh v[^\r\n]*\r?\n(?:[^#]*)#", 240, idle=1.0) is not None, "the shell did not come up: " + cls.con.text[-500:]
         # the second lsh comes up on video1 later (init prints "ok!" when it starts it): wait for its prompt on the screen
         end = time.time() + 240
@@ -346,6 +399,41 @@ class TestConXoseraSim(unittest.TestCase):
         self.run_cmd("cat c:ansi2.txt >a:video4")
         want = Term().write(ANSI2.encode("latin-1"))
         self.check(3, want, self.page_matches(3, want))
+
+    def test_4_xoboing(self):
+        """xoboing claims Xosera through a:display, draws (the checksums of what it wrote, read back from VRAM), puts the text pages back."""
+        n = len(self.con.text)
+        self.run_cmd("xoboing 10 -c")
+        out = self.con.text[n:]
+        tiles = open(os.path.join(XOBOING, "tiles.bin"), "rb").read()
+        bitmap = open(os.path.join(XOBOING, "bg_real.bin"), "rb").read()
+        want = "tiles %04x bitmap %04x" % (vram_sum([tiles[i] << 8 | tiles[i + 1] for i in range(0, len(tiles), 2)]),
+                                          vram_sum([0x100 | b for b in bitmap]))
+        self.assertIn(want, out)
+        for page, text in ((2, ANSI1), (3, ANSI2)):
+            want = Term().write(text.encode("latin-1"))
+            self.check(page, want, self.page_matches(page, want))
+        self.test_3_video1_lsh()
+
+    def test_5_xoboing_no_save(self):
+        """Without the text pages saved (no "K"), the console clears its screens when the claim ends."""
+        self.run_cmd("xoboing 2 -n")
+        end = time.time() + 20
+        while True:
+            v = self.gk.read_vram()
+            chars = [v[p * 0x1000 + i] & 0xff for p in range(4) for i in range(COLS * ROWS)]
+            if set(chars) == {0x20} or time.time() > end:
+                break
+            time.sleep(1)
+        self.assertEqual(set(chars), {0x20})
+
+    def test_0_splash(self):
+        """The GeckOmatic splash on video1 at power-up: the logo in half-block pixels (glyph 1), the two text lines."""
+        self.assertIsNotNone(self.splash, "no VRAM dump with the splash")
+        got = self.splash[:COLS * ROWS]
+        want = splash_cells()
+        bad = [(i // COLS, i % COLS, "%04x" % got[i], "%04x" % w) for i, w in want.items() if got[i] != w]
+        self.assertEqual(bad, [])
 
     def test_3_video1_lsh(self):
         """The lsh on video1 is the visible screen: banner, prompt, and the cursor (colours swapped) behind the prompt."""

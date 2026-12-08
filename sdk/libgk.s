@@ -29,6 +29,16 @@ gk_getc:
         ldx     #0
         rts
 
+; int gk_getc_nb(char fd)                 does not block: the byte, or an error (E_EOF at the end; another negative code if nothing is there yet)
+        .global gk_getc_nb
+gk_getc_nb:
+        tax
+        clc
+        jsr     LIB6502+6
+        bcs     err
+        ldx     #0
+        rts
+
 ; int gk_open(const char *name, char mode)    returns the file number or an error (name in rc2/rc3, mode in A)
         .global gk_open
 gk_open:

@@ -65,6 +65,19 @@ def udp(sport, dport, data):
 def udp_frame(dst_mac, src_mac, dst_ip, src_ip, sport, dport, data):
     return eth(dst_mac, src_mac, 0x0800, ipv4(src_ip, dst_ip, 17, udp(sport, dport, data))).ljust(60, b"\0")
 
+def tcp(src_ip, dst_ip, sport, dport, seq, ack, flags, data=b"", window=64240, options=b""):
+    """A TCP segment with a valid checksum (flags: FIN 1, SYN 2, RST 4, PSH 8, ACK 16)."""
+    options += b"\0" * (-len(options) % 4)
+    hdr = struct.pack(">HHIIBBHHH", sport, dport, seq & 0xffffffff, ack & 0xffffffff, (20 + len(options)) // 4 << 4, flags, window, 0, 0) + options
+    pseudo = src_ip + dst_ip + struct.pack(">BBH", 0, 6, len(hdr) + len(data))
+    return hdr[:16] + struct.pack(">H", checksum(pseudo + hdr + data)) + hdr[18:] + data
+
+# the options of a Linux SYN: MSS 1460, SACK permitted, timestamps, NOP, window scale 7
+LINUX_SYN_OPTIONS = bytes([2, 4, 0x05, 0xb4, 4, 2, 8, 10]) + struct.pack(">II", 0x12345678, 0) + bytes([1, 3, 3, 7])
+
+def tcp_frame(sport, dport, seq, ack, flags, data=b"", dst_mac=SoC_MAC, dst_ip=SoC_IP, src_mac=HOST_MAC, src_ip=HOST_IP, **kw):
+    return eth(dst_mac, src_mac, 0x0800, ipv4(src_ip, dst_ip, 6, tcp(src_ip, dst_ip, sport, dport, seq, ack, flags, data, **kw))).ljust(60, b"\0")
+
 class SimHost:
     """A peer at the frame level for the simulation (the MAC's netport): answers ARP and ICMP echo for its address and serves files over TFTP
     (RFC 1350 read requests, 512 byte blocks, on `tftp_port`; the data comes from the server TID port 5000). handle(frame) returns the frames to send."""
@@ -132,6 +145,11 @@ def parse_frame(frame):
         if p[9] == 1 and len(body) >= 8:
             f.update(kind="icmp", icmp_type=body[0], icmp_code=body[1], ident=struct.unpack(">H", body[4:6])[0],
                      seq=struct.unpack(">H", body[6:8])[0], data=body[8:], icmp_ok=checksum(body) == 0)
+        elif p[9] == 6 and len(body) >= 20:
+            sport, dport, seq, ack, doff, flags, window = struct.unpack(">HHIIBBH", body[:16])
+            pseudo = p[12:16] + p[16:20] + struct.pack(">BBH", 0, 6, len(body))
+            f.update(kind="tcp", sport=sport, dport=dport, seq=seq, ack=ack, flags=flags, window=window,
+                     options=body[20:(doff >> 4) * 4], data=body[(doff >> 4) * 4:], tcp_ok=checksum(pseudo + body) == 0)
         else:
             f["payload"] = body
     else:

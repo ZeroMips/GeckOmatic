@@ -43,9 +43,15 @@ devstart
 #ifdef LX_ETH
 #include  "devices/eth_litex.a65"
 #endif
+#ifdef LX_BOARD
 #include  "devices/board_litex.a65"
+#endif
 #ifdef CPU_CTRL_REBOOT
 #include  "devices/reboot_litex.a65"
+#endif
+#ifdef LX_XOSERA
+/* a:display: a program claims Xosera from the console (graphics) */
+#include  "devices/disp_xosera.a65"
 #endif
           .word $ffff
 endd      .)

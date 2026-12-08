@@ -103,6 +103,8 @@ k1	cmp #$3a		; Alt + F1..F4: show video1..video4
 	lda kb_mod
 	and #$04		; left Alt
 	beq k2
+	bit xd_status		; a program has the display: no switching
+	bvs r
 	lda kb_use
 	sec
 	sbc #$3a

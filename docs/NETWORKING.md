@@ -33,6 +33,10 @@ serial line that carries SLIP packets.
 - Settings at build time (`-D` through `XAFLAGS`): `LX_ETH_IP` (default 192,168,0,64), `LX_ETH_MASK`, `LX_ETH_GW` (192,168,0,1),
   `LX_ETH_MAC` (02:47:45:43:4b:30). Start the stack with the same address: `slipmind -i 192.168.0.64 a:eth0`
   (the device path needs the drive: `a:eth0`; `slipd` in place of `slipmind` adds telnet, http, echo/discard/chargen).
+- `make -C os ... LX_ETH_IP=192,168,109,64 LX_ETH_GW=192,168,109,1` sets them (the i9's BIOS uses 192.168.109.64). An image built with the default and a
+  slipd started with `-i 192.168.109.64` gets no packets at all (the ARP requests are seen, nothing is answered; 2026-12-08).
+- **Open (2026-12-08, i9, 1 Gbit):** a TCP connection to telnet (port 23, `tlogin`) jams slipd: `Sending: 01 00 seq=0002 ...`, then only `input buffer overflow!`,
+  no more ping or ARP answers. Ping worked before. Being debugged in the simulation.
 - `make -C os ...` adds the device and the `slipd`/`slipmind` programs to the disk automatically when `csr.csv` has the MAC (`LX_ETH`).
 - Limits: IPv4 only, no fragments, no multicast, 1536 byte packets, one packet being assembled, an unresolved peer drops the first packets.
   Delivery of a long packet needs several timer ticks when the stream is smaller than the packet.

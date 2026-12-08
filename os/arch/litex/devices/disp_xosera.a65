@@ -1,0 +1,109 @@
+/****************************************************************************
+
+    GeckOS V2 / OS/A65 port to a LiteX SoC (6502 behind a Wishbone bridge)
+
+    The display device: a program that drives Xosera itself (graphics) claims
+    it from the console of devices/con_xosera.a65.
+
+    Copyright (C) 2026 Dirk Eibach
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/*
+ *   fd = open("a:display", write)      the claim: the console stops touching Xosera (output to video1..video4 waits, keys still
+ *                                      go to the visible screen's reader); a second claim gets E_DON
+ *   write "K"                          the program has put the console's text pages back (VRAM $0000-$3FFF: screen n at
+ *                                      $n000, 80x30 words); otherwise they are cleared when the claim ends
+ *   close(fd)                          the claim ends (also when the program ends or is killed: lib6502 closes its files):
+ *                                      text mode, colours and the visible screen are set again; output resumes
+ *
+ * The device is polled from the timer tick (50 Hz). It cannot be read.
+ */
+
+	.(
+	.word devend6
+	jmp prg6
+	.asc "display",0
+
+	.data
+&xd_status .byt 0		; DC_SW_TX ($40): a program has the display (con_xosera.a65 tests it with bit/bvs)
+xd_instr .byt 0
+xd_keep	.byt 0			; "K" was written
+	.text
+
+prg6	cmp #DC_TIMER
+	beq devtimer
+	cmp #DC_GS
+	beq gs
+	cmp #DC_TX_ON
+	beq on
+	cmp #DC_TX_OFF
+	beq txoff
+	cmp #DC_EXIT
+	beq txoff
+	cmp #DC_RES		; anything else is accepted and ignored
+	bne ok
+	lda #0
+	sta xd_status
+ok	lda #E_OK
+	clc
+	rts
+don	lda #E_DON
+	sec
+	rts
+
+gs	bit xd_status
+	bvs don
+	sty xd_instr
+	bvc ok
+
+on	bit xd_status
+	bvs don
+	lda #0
+	sta xd_keep
+	jsr xc_claim
+	lda #DC_SW_TX
+	sta xd_status
+	bne ok
+
+txoff	bit xd_status		; the claim ends
+	bvc ok
+	ldx xd_instr
+	lda #SC_NUL
+	jsr STRCMD
+	lda #0
+	sta xd_status
+	lda xd_keep
+	jsr xc_release
+	jmp ok
+
+devtimer .(
+	bit xd_status		; claimed?
+	bvc ok
+next	ldx xd_instr
+	jsr GETC
+	bcs gerr
+	cmp #"K"
+	bne next
+	sta xd_keep
+	bne next
+gerr	cmp #E_EOF
+	beq txoff		; the program has closed the stream
+	bne ok
+	.)
+
+devend6   .)

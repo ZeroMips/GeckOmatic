@@ -56,7 +56,14 @@ $(OUT)/vectors.bin: $(OUT)/xoboing.elf
 $(OUT)/xoboing.load: $(OUT)/xoboing.bin $(OUT)/vectors.bin
 	echo "--load $(OUT)/xoboing.bin@512 --load $(OUT)/vectors.bin@65528" > $@
 
+# the GeckOS program (o65, typed as `xoboing`): make -C demos/xoboing gk OUT=../../build/xoboing
+gk: $(OUT)/gk/xoboing
+
+$(OUT)/gk/xoboing: xoboing.c physics.c $(OUT)/assets.c layout.h $(ROOT)/sdk/gk.h $(ROOT)/sdk/libgk.s $(ROOT)/sdk/libgk.c
+	mkdir -p $(OUT)/gk
+	python3 $(ROOT)/tools/gkcc.py xoboing.c physics.c $(OUT)/assets.c -X=-DGECKOS -X=-I$(CURDIR) -o $@
+
 clean:
 	rm -rf $(OUT)
 
-.PHONY: all clean
+.PHONY: all gk clean

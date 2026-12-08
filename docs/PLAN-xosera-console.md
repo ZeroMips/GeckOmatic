@@ -106,7 +106,36 @@ D+/D- lines, MuseLab-style, `U1N/U1P` and `U2N/U2P`). The serial console stays a
   `load6502.py --no-release` + `fwflash.py`, host verify OK). After loading the bitstream into RAM the 6502 waits in reset: `gk.py cpu release`. Result:
   640x480 picture on the monitor, `lsh` banner and prompt on `video1`, typing works, Alt+F2 shows the (empty) `video2`; `ontty a:video2 c:lsh` starts
   a shell there.
-- **Next:** a display claim for graphics programs (a device command of `con_xosera`: the console stops touching Xosera while a program owns it, text
-  mode is restored and repainted afterwards) and Xoboing as a GeckOS program (VRAM layout around the console's pages); keyboard events in the
+- **2026-12-08, display claim, Xoboing as a GeckOS program, splash (simulation).**
+  - **`a:display`** (`devices/disp_xosera.a65`, the last device, only with Xosera): a program that drives Xosera itself opens it for writing.
+    `DC_TX_ON` takes the cursor off the screen and sets the claim; while it is set, `con_xosera`'s `DO_IRQ` hook (`xc_claimirq`) does only the
+    keyboard part of `do_irq` (direct mode: the key goes to the visible screen's reader; ^C still sends the break signal, so lib6502's `Term`
+    closes the program's files; line input mode drops keys) and returns before the output part, so output to `video1`-`video4` waits in its
+    streams. Alt+F1..F4 do nothing. A second claim gets `E_DON`. The claim ends when the stream reaches EOF (close, end of the program, ^C): the
+    console sets its registers again (`xc_hwinit`: copper off, wait for the blitter, border 0, playfield A text mode on the visible screen,
+    `HV_FSCALE` 0, playfield B blanked, B colour 0 transparent, A colours 0-15 the defaults, increments 1) and clears the four text pages unless the
+    program wrote `"K"` (it has put them back itself). A user task reaches Xosera's device port at `$EFA0` directly (the upper 16 KB with the
+    I/O window are mapped in every task).
+  - **Xoboing** (`demos/xoboing`, `make gk`: `build/xoboing/gk/xoboing`, 21.9 KB text, 20.3 KB bss): the llvm-mos port with `-DGECKOS`; claims
+    `a:display`, saves the text pages (4 x 2400 words, 19.2 KB in its bss: Xoboing needs 32000 of the 32K VRAM words, so nothing can stay
+    beside it), runs until a key (`gk_getc_nb`, new in the SDK) or for `xoboing N` steps, stops the copper, puts the pages back, writes `K`,
+    closes. `-c` prints checksums of the tile definitions and bitmap read back from VRAM, `-n` skips the save (the console clears).
+  - **Splash**: `inivscr` of `video1` draws a "GeckOmatic" logo (5x7 letters in half-block pixels: glyph 1 of the font is redefined as the upper
+    half block, foreground = top pixel, background = bottom pixel) and two text lines, the cursor hidden (`xc_flags` bit 4); the first character
+    printed to `video1` (the `lsh` banner) clears it.
+  - Test `tests/test_con_xosera.py` (`RUN_SIM=1`, 9 tests, 4.5 minutes): the splash cells from a VRAM dump before `lsh` starts, `xoboing 10 -c`
+    (checksums as computed from `tiles.bin` / `bg_real.bin`; `video3`/`video4` and the `video1` cursor intact afterwards), `xoboing 2 -n` (all
+    pages blank). Device data on the i9: `$0708-$07fe` (one byte left); `os/Makefile` now fails the build if it passes `$0800`.
+- **2026-12-08, on the board (i9, `build/i9hdmi_s4` in FPGA RAM, GeckOS netbooted by TFTP, then written to the flash data area).**
+  - The first image hung in the kernel's ROM module scan: the ROM modules had grown to 18,629 bytes, 197 past `$C800` into lib6502 (lib6502 fills
+    `$C800-$E200` exactly). The simulation SoC (no Ethernet, floppy, USB) still fit, so the tests passed. Fixed: `board0` (Versa display/DIP
+    switches) only when `csr.csv` has `board_*` CSRs (`LX_BOARD`), the display device rewritten compactly; i9 ROM 18,042 bytes (390 free).
+    `os/Makefile` now fails when `lxrom.bin` does not fit below lib6502 or the device data passes `$0800`.
+  - Xoboing runs on the monitor; started from the serial console it ends with ^C there. Keys typed on the USB keyboard go to the visible
+    screen's reader (`video1`'s lsh), not to a program started from another console.
+  - Flash data image: `make -C os OUT=../build/os_i9xo4 CSR_CSV=../build/i9hdmi_s4/csr.csv LX_NATIVE=1 LX_ETH_IP=192,168,109,64 LX_ETH_GW=192,168,109,1
+    EXTRA_DISK_FILES=../build/xoboing/gk/xoboing`, `flash_image.py ... -o build/flash_data_i9xo4.bin`, written with `load6502.py --no-release` + `fwflash.py`
+    (verified). The bitstream in the flash is still the old one (no HDMI, no USB keyboard).
+- **Next:** keyboard events in the
   simulation; mouse on port 2; Versa; BIOS console; US layout option. The bitstream is not in the SPI flash yet (its bitstream area is block protected:
   `openFPGALoader -f --unprotect-flash`, then `tools/spiflash.py protect` again).

@@ -51,10 +51,23 @@ XAFLAGS ?=
 ifneq ($(LX_ETH),)
 XAFLAGS += -DLX_ETH
 endif
+# The driver's own IP address and gateway (it answers ARP only for that address and passes only IP packets for it to slipd: start slipd
+# with the same -i). Comma separated, e.g. LX_ETH_IP=192,168,109,64 LX_ETH_GW=192,168,109,1 (the i9's BIOS address); default 192.168.0.64 / .0.1
+ifneq ($(LX_ETH_IP),)
+XAFLAGS += -DLX_ETH_IP=$(LX_ETH_IP)
+endif
+ifneq ($(LX_ETH_GW),)
+XAFLAGS += -DLX_ETH_GW=$(LX_ETH_GW)
+endif
 # Xosera console video1..video4 (devices/con_xosera.a65) and an lsh on video1: the SoC has Xosera (constant xosera_base in csr.csv)
 LX_XOSERA ?= $(shell grep -q '^constant,xosera_base,' $(CSR_CSV) && echo 1)
 ifneq ($(LX_XOSERA),)
 XAFLAGS += -DLX_XOSERA
+endif
+# The Versa's DIP switches and 14 segment display (gateware board_io.py, CSRs board_*) add the device board0 (arch/litex/devices/board_litex.a65)
+LX_BOARD ?= $(shell grep -q '^csr_register,board_' $(CSR_CSV) && echo 1)
+ifneq ($(LX_BOARD),)
+XAFLAGS += -DLX_BOARD
 endif
 ifneq ($(LX_FLOPPY),)
 XAFLAGS += -DLX_FLOPPY -DLX_FLOPPY_BLOCK=$(LX_FLOPPY_BLOCK)
@@ -127,6 +140,9 @@ $(OUT)/lx_devices.o65: $(ARCH)/lx_devices.a65 $(SRCS)
 	cd $(ARCH) && $(XA) $(INC) -R -bt $(ROMSTART) -bz 200 -bd 1800 -bb 3300 \
 		-DOSA2KERNEL=$(OSA2KERNEL) -DROMSTART=$(ROMSTART) -l $(OUT)/lx_devices.lab -o $@ lx_devices.a65
 	$(FILE) $@
+	@# the device data ($$0708 up) must end below the kernel's bss at $$0800
+	@end=$$($(FILE) $@ | sed -n 's/.*data segment @ $$[0-9a-f]* - $$\([0-9a-f]*\).*/\1/p'); \
+	 if [ $$((0x$$end)) -gt $$((0x0800)) ]; then echo "lx_devices: data ends at \$$$$end, beyond \$$0800 (the kernel's bss)"; rm -f $@; exit 1; fi
 
 $(OUT)/lx_init.o65: $(ARCH)/lx_init.a65 $(SRCS)
 	cd $(ARCH) && $(XA) $(INC) -R -bt $(ROMSTART) -bz 48 -bd 912 -bb 960 \
@@ -163,6 +179,8 @@ $(OUT)/lx_end.o65: $(ARCH)/lx_end.a65 $(SRCS)
 
 $(OUT)/lxrom.bin: $(foreach p,$(PARTS),$(OUT)/$(p).o65) mkrom.sh
 	./mkrom.sh $@ $(foreach p,$(PARTS),$(OUT)/$(p).o65)
+	@# the ROM modules must end below lib6502 (it fills LIBSTART up to the kernel): a longer image overwrites the library and the kernel hangs scanning the modules
+	@size=$$(stat -c %s $@); if [ $$size -gt $$(( $(LIBSTART) - $(ROMSTART) )) ]; then echo "lxrom.bin: $$size bytes, only $$(( $(LIBSTART) - $(ROMSTART) )) fit below lib6502"; rm -f $@; exit 1; fi
 
 # Programs for the disk, built from the GeckOS sources (the sources are relative to their own directories).
 $(OUT)/bin:

@@ -14,6 +14,9 @@
 #include <stdint.h>
 
 #include "layout.h"
+#ifdef GECKOS
+#include "gk.h"
+#endif
 
 #ifndef XOSERA_BASE
 #define XOSERA_BASE 0xEFA0           /* device port of the 6502 bridge (gateware/xosera_host.py) */
@@ -27,6 +30,7 @@
 #define XM_WR_INCR   4
 #define XM_WR_ADDR   5
 #define XM_DATA      6
+#define XM_SYS_CTRL  8
 
 /* XR registers and memories */
 #define XR_VID_CTRL      0x00
@@ -151,7 +155,7 @@ static void wait_frames(uint8_t n)
     } while (--n);
 }
 
-int main(void)
+static void setup(void)
 {
     xr_set(XR_VID_CTRL, 0x0000);
 
@@ -191,20 +195,151 @@ int main(void)
     vram_fill_tiled(VRAM_BASE_BLANK, BALL_TILES,    1,                  BALL_TILES,    0, 0);
     vram_fill_tiled(VRAM_BASE_BALL,  BALL_TILES,    BALL_TILES,         BALL_TILES,    0, 1);
 
-    /* run: the physics every second frame, its results go into the copper program, which draws the ball during the vertical blank */
     init_physics();
     xr_set(XR_COPPER_ADDR + 5, GFX_BPP_4);          /* initial palette selection (the data of copper instruction 2) */
-    for (;;) {
-        do_physics();
-        xr_set(XR_COPPER_ADDR + 0x01, dst);         /* copper instruction 0: where the ball goes in the map */
-        xr_set(XR_COPPER_ADDR + 0x03, scroll);      /* instruction 1: fine scroll */
-        xr_set(XR_COPPER_ADDR + 0x05, gfxctrl);     /* instruction 2: palette rotation */
-        xr_set(XR_COPP_CTRL, 1 << 15);              /* (re)start the copper */
-        wait_frames(2);
-    }
+}
+
+/* one step: the physics every second frame, its results go into the copper program, which draws the ball during the vertical blank */
+static void step(void)
+{
+    do_physics();
+    xr_set(XR_COPPER_ADDR + 0x01, dst);             /* copper instruction 0: where the ball goes in the map */
+    xr_set(XR_COPPER_ADDR + 0x03, scroll);          /* instruction 1: fine scroll */
+    xr_set(XR_COPPER_ADDR + 0x05, gfxctrl);         /* instruction 2: palette rotation */
+    xr_set(XR_COPP_CTRL, 1 << 15);                  /* (re)start the copper */
+    wait_frames(2);
+}
+
+#ifndef GECKOS
+int main(void)
+{
+    setup();
+    for (;;)
+        step();
 }
 
 /* NMI and IRQ are not used (the vectors of xoboing.ld point here). */
 __attribute__((interrupt_norecurse)) void isr(void)
 {
 }
+
+#else
+/*
+ * GeckOS program (Makefile target `gk`, tools/gkcc.py): `xoboing [frames] [-c] [-n]`
+ *   runs until a key is pressed on its standard input (or for `frames` steps of two frames); claims Xosera from the console
+ *   through the device a:display (os/arch/litex/devices/disp_xosera.a65), saves the console's text pages (VRAM $0000-$3FFF,
+ *   screen n at $n000, 80x30 words) before and puts them back afterwards, then tells the console so ("K").
+ *   -c  prints checksums of the tile definitions and the bitmap as read back from VRAM (the simulation test)
+ *   -n  does not save the text pages (the console clears its screens when the claim ends)
+ * ^C ends it too (lib6502 closes a:display, the console takes Xosera back and clears its screens).
+ */
+#define TEXT_PAGES 4
+#define TEXT_WORDS (80 * 30)
+
+static uint8_t text_save[TEXT_PAGES][TEXT_WORDS][2];
+
+static void text_pages(uint8_t restore)
+{
+    uint8_t p;
+    uint16_t i;
+    xm_set(XM_RD_INCR, 1);
+    xm_set(XM_WR_INCR, 1);
+    for (p = 0; p < TEXT_PAGES; p++) {
+        uint16_t a = (uint16_t)p << 12;
+        uint8_t (*w)[2] = text_save[p];
+        if (restore) {
+            xm_set(XM_WR_ADDR, a);
+            for (i = 0; i < TEXT_WORDS; i++, w++) {
+                XM_HI(XM_DATA) = (*w)[0];
+                XM_LO(XM_DATA) = (*w)[1];
+            }
+        } else {
+            xm_set(XM_RD_ADDR, a);
+            for (i = 0; i < TEXT_WORDS; i++, w++) {
+                (*w)[0] = XM_HI(XM_DATA);
+                (*w)[1] = XM_LO(XM_DATA);
+            }
+        }
+    }
+}
+
+static uint16_t vram_sum(uint16_t addr, uint16_t words)       /* rotate left by one, xor the word */
+{
+    uint16_t s = 0;
+    xm_set(XM_RD_INCR, 1);
+    xm_set(XM_RD_ADDR, addr);
+    do {
+        uint16_t w = (uint16_t)XM_HI(XM_DATA) << 8;
+        w |= XM_LO(XM_DATA);
+        s = (uint16_t)((s << 1) | (s >> 15)) ^ w;
+    } while (--words);
+    return s;
+}
+
+static void put_str(const char *t)
+{
+    while (*t)
+        gk_putc(GK_STDOUT, *t++);
+}
+
+static void put_hex(uint16_t v)
+{
+    uint8_t i;
+    for (i = 0; i < 4; i++, v <<= 4)
+        gk_putc(GK_STDOUT, "0123456789abcdef"[v >> 12]);
+}
+
+static uint16_t parse_num(const char *t)
+{
+    uint16_t n = 0;
+    while (*t >= '0' && *t <= '9')
+        n = n * 10 + (uint16_t)(*t++ - '0');
+    return n;
+}
+
+int main(int argc, char **argv)
+{
+    uint16_t frames = 0;
+    uint8_t sums = 0, save = 1;
+    int fd, i;
+
+    for (i = 1; i < argc; i++) {
+        if (argv[i][0] == '-' && argv[i][1] == 'c')
+            sums = 1;
+        else if (argv[i][0] == '-' && argv[i][1] == 'n')
+            save = 0;
+        else
+            frames = parse_num(argv[i]);
+    }
+    fd = gk_open("a:display", GK_OPEN_WR);
+    if (fd < 0) {
+        put_str("xoboing: a:display is busy or missing\r\n");
+        return 1;
+    }
+    if (save)
+        text_pages(0);
+    setup();
+    for (;;) {
+        step();
+        if (frames && !--frames)
+            break;
+        if (gk_getc_nb(GK_STDIN) >= 0)
+            break;
+    }
+    xr_set(XR_COPP_CTRL, 0);                            /* the copper off, its last blit done */
+    while (XM_LO(XM_SYS_CTRL) & 0x60) ;
+    if (sums) {
+        put_str("tiles ");
+        put_hex(vram_sum(VRAM_TILEDEFS, 1024 * 16));
+        put_str(" bitmap ");
+        put_hex(vram_sum(VRAM_BASE_A, 40 * 240));
+        put_str("\r\n");
+    }
+    if (save) {
+        text_pages(1);
+        gk_putc(fd, 'K');
+    }
+    gk_close(fd);
+    return 0;
+}
+#endif

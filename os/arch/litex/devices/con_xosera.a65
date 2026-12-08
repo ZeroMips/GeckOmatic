@@ -50,7 +50,7 @@
 
 #define	MAX_SCREEN	4
 #define	SWITCHKEY	$ff		/* never returned: Alt+Fn switches in getkey */
-#define	DO_IRQ
+#define	DO_IRQ	jsr xc_claimirq	/* while a program owns the display (devices/disp_xosera.a65) */
 #define	BELLIRQ
 
 XO		=XOSERA_BASE		/* register n: high byte at +2n, low byte at +2n+1 (the low byte commits a write) */
@@ -63,7 +63,13 @@ XM_WR_ADDR	=XO+10
 XM_DATA		=XO+12
 XM_SYS_CTRL	=XO+16			/* low byte: bit 7 mem_wait, bit 6 blit busy, bit 5 blit queue full */
 
+XR_VID_CTRL	=$00
+XR_COPP_CTRL	=$01
 XR_PA_GFX_CTRL	=$10
+XR_PA_HV_FSCALE	=$16
+XR_PB_GFX_CTRL	=$18
+XR_COLOR_A	=$8000
+XR_COLOR_B	=$8100
 XR_PA_DISP_ADDR	=$12
 XR_BLIT_CTRL	=$20
 
@@ -84,7 +90,7 @@ xc_np	.byt 0			; index of the CSI parameter being read (0..3)
 xc_p	.byt 0,0,0,0		; CSI parameters
 xc_fgc	.byt 0
 xc_bgc	.byt 0
-xc_flags .byt 0			; bit 0 cursor hidden, bit 1 CSI with '?', bit 2 bold, bit 3 reverse
+xc_flags .byt 0			; bit 0 cursor hidden, bit 1 CSI with '?', bit 2 bold, bit 3 reverse, bit 4 the splash is shown
 xc_scol	.byt 0			; saved cursor
 xc_srow	.byt 0
 xc_iz	.byt 0			; start of the input (setlin, sendline)
@@ -394,36 +400,255 @@ l	sta xc_ws,x
 	lda #0
 	sta actdev
 	sta xc_base
-	sta xc_wrok
 	sta xc_curon
-	sta XM_WR_INCR
-	sta XM_RD_INCR
+	lda #DEF_FG
+	sta xc_attr
+	jsr xc_hwinit
+	jmp xc_clall		; all screens blank
+	.)
+
+xc_hwinit .(			; Xosera registers for the console (after reset, or after a program had the display):
+	ldx #0			; copper off, no blit pending, text mode on playfield A showing screen actscr, B off,
+	lda #XR_COPP_CTRL	; the default colours 0-15 of A, B colour 0 transparent, VRAM increments 1
+	jsr xc_setxr
+	txa
+	jsr xc_wxr
+w	lda XM_SYS_CTRL+1
+	and #$60
+	bne w
+	stx XM_WR_INCR
+	stx XM_RD_INCR
 	lda #1
 	sta XM_WR_INCR+1
 	sta XM_RD_INCR+1
-	ldx #0
+	lda #XR_VID_CTRL
+	jsr xc_setxr
+	txa
+	jsr xc_wxr		; VID_CTRL: border colour 0
 	lda #XR_PA_GFX_CTRL
 	jsr xc_setxr
-	ldx #0
 	txa
 	jsr xc_wxr		; GFX_CTRL: colour base 0, visible, tiles, 1 bpp + attribute (text)
 	lda #$0f
 	jsr xc_wxr		; TILE_CTRL: tile bank 0 (the 8x16 font), 16 lines
-	txa
-	jsr xc_wxr		; DISP_ADDR: screen 0
+	lda actscr
+	asl
+	asl
+	asl
+	asl
+	tax
+	lda #0
+	jsr xc_wxr		; DISP_ADDR: the visible screen
+	ldx #0
 	lda #COLS
 	jsr xc_wxr		; LINE_LEN
 	txa
 	jsr xc_wxr		; HV_SCROLL
-	lda #DEF_FG
-	sta xc_attr
+	lda #XR_PA_HV_FSCALE
+	jsr xc_setxr
+	txa
+	jsr xc_wxr		; HV_FSCALE: no fractional scaling
+	lda #XR_PB_GFX_CTRL
+	jsr xc_setxr
+	lda #$80
+	jsr xc_wxr		; PB_GFX_CTRL: blanked
+	ldx #>XR_COLOR_B
+	lda #<XR_COLOR_B
+	jsr xc_setxr
+	ldx #0
+	txa
+	jsr xc_wxr		; B colour 0: transparent
+	ldx #>XR_COLOR_A
+	lda #<XR_COLOR_A
+	jsr xc_setxr
+	ldy #0
+p	ldx xc_pal,y
+	lda xc_pal+1,y
+	jsr xc_wxr
+	iny
+	iny
+	cpy #32
+	bcc p
+	lda #0
+	sta xc_wrok
+	rts
+	.)
+
+xc_clall			; all four screens blank (the current colours)
 	lda #0
 	sta xc_alo
 	sta xc_ahi
 	sta xc_clo
 	lda #>MAX_SCREEN*$1000
 	sta xc_chi
-	jsr xc_fill		; all screens blank
+	jmp xc_fill
+
+/* Xosera's default colours 0-15 (rtl/default_colorsA.mem) */
+xc_pal	.byt $f0,$00, $00,$0a, $00,$a0, $00,$aa, $0a,$00, $0a,$0a, $0a,$50, $0a,$aa
+	.byt $05,$55, $05,$5f, $05,$f5, $05,$ff, $0f,$55, $0f,$5f, $0f,$f5, $0f,$ff
+
+/**************************************************************************
+ * power-up splash on video1 (until the first output there: the lsh banner)
+ */
+
+SP_ROW	=8			; first text row of the logo (4 rows: 7 pixel rows, two per cell)
+SP_COL	=10			; 10 letters of 5 pixels + 1 gap = 60 columns
+
+xc_splash .(
+	ldx #$a0		; glyph 1 of the font (XR $A000 + 8 words per glyph): the upper half block, so a cell shows two
+	lda #$08		; square pixels: the top one in the foreground colour, the bottom one in the background colour
+	jsr xc_setxr
+	ldy #8
+g	ldx #$ff
+	cpy #5
+	bcs g1
+	ldx #0
+g1	txa
+	jsr xc_wxr
+	dey
+	bne g
+	lda #0
+	sta xc_t3		; pixel row pair * 20: offset into sp_bits
+row	lsr
+	lsr
+	lsr
+	lsr			; the cell row: 0, 20, 40, 60 / 16
+	clc
+	adc #SP_ROW
+	tay
+	lda #SP_COL
+	jsr xc_addr
+	jsr xc_setwr
+	ldx #0			; letter
+let	txa
+	clc
+	adc xc_t3
+	tay
+	lda sp_bits,y
+	sta xc_t1		; top pixels
+	lda sp_bits+10,y
+	sta xc_t2		; bottom pixels
+	ldy #5
+b	lda #0
+	asl xc_t2
+	bcc nb
+	lda sp_bg,x
+nb	asl xc_t1
+	bcc nt
+	ora sp_fg,x
+nt	sta XM_DATA
+	lda #1
+	sta XM_DATA+1
+	dey
+	bne b
+	lda #0			; the gap
+	sta XM_DATA
+	lda #1
+	sta XM_DATA+1
+	inx
+	cpx #10
+	bne let
+	lda xc_t3
+	clc
+	adc #20
+	sta xc_t3
+	cmp #80
+	bne row
+	ldy #SP_ROW+6
+	lda #40-(sp_t2-sp_t1-1)/2
+	jsr xc_addr
+	jsr xc_setwr
+	ldy #0
+	ldx #7
+	jsr str
+	ldy #SP_ROW+9
+	lda #40-(sp_t3-sp_t2-1)/2
+	jsr xc_addr
+	jsr xc_setwr
+	ldy #sp_t2-sp_t1
+	ldx #8
+str	lda sp_t1,y		; text from sp_t1+Y up to the 0, colour X
+	beq r
+	stx XM_DATA
+	sta XM_DATA+1
+	iny
+	bne str
+r	rts
+	.)
+
+/* the letters G e c k O m a t i c, rows 0-6 and a blank row 7, 5 pixels each in bits 7-3 */
+sp_bits
+	.byt $70,$00,$00,$80,$70,$00,$00,$40,$20,$00
+	.byt $88,$00,$00,$80,$88,$00,$00,$40,$00,$00
+	.byt $80,$70,$70,$90,$88,$d0,$70,$f0,$60,$70
+	.byt $b8,$88,$88,$a0,$88,$a8,$08,$40,$20,$88
+	.byt $88,$f8,$80,$c0,$88,$a8,$78,$40,$20,$80
+	.byt $88,$80,$88,$a0,$88,$a8,$88,$48,$20,$88
+	.byt $70,$70,$70,$90,$70,$a8,$78,$30,$70,$70
+	.byt $00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+sp_fg	.byt 10,10,10,10,14,11,11,11,11,11
+sp_bg	.byt $a0,$a0,$a0,$a0,$e0,$b0,$b0,$b0,$b0,$b0
+sp_t1	.asc "6502  *  GeckOS/A65  *  LiteX  *  Xosera",0
+sp_t2	.asc "starting ...",0
+sp_t3
+
+/**************************************************************************
+ * a program owns the display (devices/disp_xosera.a65: a program opens a:display for writing): the console does not touch
+ * Xosera until it is closed. Output to the screens waits; keys go to the visible screen's reader (direct mode only), ^C is
+ * still the break key; Alt+F1..F4 do nothing.
+ */
+
+&&xc_claim			; the claim starts: take the cursor off the screen
+	jmp crsroff
+
+&&xc_release .(			; the claim ends: registers back to text mode; A = 0: the program did not say that it restored
+	pha			; the text pages ($0000-$3FFF), so they are cleared
+	jsr xc_hwinit
+	lda #0
+	sta xc_curon
+	pla
+	bne k
+	jsr xc_clall
+k	rts
+	.)
+
+&xc_claimirq .(			; DO_IRQ of console.a65's do_irq (Y = curdev): returns if the console has the display, otherwise
+	bit xd_status		; does the keyboard part itself and returns from do_irq
+	bvs claimed
+	rts
+claimed	pla
+	pla
+	jsr gen_rx_check
+	lda curdev
+	cmp actscr
+	bne out
+	jsr getkey
+	bcs out
+	sta zei2
+	ldy curdev
+	lda status,y
+	and #DC_SW_RX
+	beq out
+	lda zei2
+	cmp brkkey,y
+	bne nobrk
+	ldx outstr,y
+	lda #SC_SSTAT
+	ldy #SCE_BRK
+	jsr STRCMD
+	ldy curdev
+	ldx outstr,y
+	ldy #SIG_BRK
+	lda #SC_FGSIG
+	jsr STRCMD
+	jmp out
+nobrk	lda status,y
+	and #DC_SW_MOD
+	bne out			; line input mode needs the screen: the key is dropped
+	lda zei2
+	ldx outstr,y
+	jsr PUTC
+out	lda #E_NOIRQ
 	rts
 	.)
 
@@ -467,7 +692,12 @@ same	rts
 &inivscr .(			; a screen after reset: blank, home, default colours
 	jsr xc_reset
 	jsr xc_cls
-	jsr setlin
+	lda curdev
+	bne ns
+	jsr xc_splash		; video1: the splash, the cursor hidden until the first output
+	lda #$11
+	sta xc_flags
+ns	jsr setlin
 	clc
 	rts
 	.)
@@ -609,6 +839,14 @@ xc_rdrow			; XM_RD_ADDR = cursor row, column A
 
 &printchar .(
 	pha
+	lda xc_flags		; the splash is still there (bit 4): the screen is cleared, the cursor shown
+	and #$10
+	beq c00
+	lda xc_flags
+	and #$ee
+	sta xc_flags
+	jsr xc_cls
+c00
 	lda xc_curon		; a screen in the background still has its cursor drawn
 	beq c0
 	jsr crsroff

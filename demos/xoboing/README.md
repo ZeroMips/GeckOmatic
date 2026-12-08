@@ -28,7 +28,10 @@ The program drives Xosera through the device port of the bridge at `$EFA0` (`XOS
 - **Scroll value**: written to copper word `$03` (the data of instruction 1, which the copper copies to `PB_HV_SCROLL`); the original wrote `$11`, an unused word.
 - `physics.c`: `colour` is `uint16_t` (it runs through `$D000` and wraps: signed overflow is undefined in C); `layout.h` instead of the hard coded `$A000`.
 
-Not done: GeckOS packaging (an o65 program, no startup/reset code, a key to exit), see `docs/PLAN.md`; the hardware run (needs the DVI Pmod).
+**GeckOS program** (`make -C demos/xoboing gk OUT=../../build/xoboing`: `build/xoboing/gk/xoboing`, an o65 file for the disk; `-DGECKOS`): `xoboing [N] [-c] [-n]` claims Xosera through
+the device `a:display` (the console of `os/arch/litex/devices/con_xosera.a65` stops touching it), saves the console's text pages, runs until a key is
+pressed (or for N steps), puts the pages back and closes the device. `-c` prints VRAM checksums, `-n` does not save the pages. Tested in the simulation:
+`tests/test_con_xosera.py`; docs/PLAN-xosera-console.md.
 
 ## License
 The demo is MIT licensed (`LICENSE`: Copyright (c) 2022 Thomas Jager, from the original Xoboing at <https://gitlab.com/0xTJ/xoboing>, which Xosera's Boing demo (MIT, Xark) derives from). `xosera_m68k_defs.h` is Xark's (MIT, notice in the file),
