@@ -163,7 +163,15 @@ ethtmr	  lda txwait
 	  dec txwait
 ethirq	  jsr mapin
 	  jsr rxproc
+	  lda ep			; txproc points ep at a transmit slot (txbase): keep the read position of a packet
+	  pha				; whose delivery waits for room in the stream (rxst = 1), or it resumes in the
+	  lda ep+1			; transmit slot and streams memory without an END (slipd: "input buffer overflow!"
+	  pha				; for ever; found with telnet on the i9, 2026-12-09)
 	  jsr txproc
+	  pla
+	  sta ep+1
+	  pla
+	  sta ep
 	  jsr mapout
 	  lda rxst			; no event while a frame is held back: it would raise the IRQ continuously
 	  beq en

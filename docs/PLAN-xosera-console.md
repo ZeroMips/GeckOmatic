@@ -135,7 +135,9 @@ D+/D- lines, MuseLab-style, `U1N/U1P` and `U2N/U2P`). The serial console stays a
     screen's reader (`video1`'s lsh), not to a program started from another console.
   - Flash data image: `make -C os OUT=../build/os_i9xo4 CSR_CSV=../build/i9hdmi_s4/csr.csv LX_NATIVE=1 LX_ETH_IP=192,168,109,64 LX_ETH_GW=192,168,109,1
     EXTRA_DISK_FILES=../build/xoboing/gk/xoboing`, `flash_image.py ... -o build/flash_data_i9xo4.bin`, written with `load6502.py --no-release` + `fwflash.py`
-    (verified). The bitstream in the flash is still the old one (no HDMI, no USB keyboard).
+    (verified).
+  - **2026-12-09:** the board did not start after power-up: the SoC held the 6502 in reset (no `autorun`). Fixed (boot ROM => runs after power-up),
+    bitstream `build/i9auto_s4` (sys 55.8 MHz) written to the flash and verified; after its reload from the flash the BIOS came up by itself and booted GeckOS.
 - **Next:** keyboard events in the
   simulation; mouse on port 2; Versa; BIOS console; US layout option. The bitstream is not in the SPI flash yet (its bitstream area is block protected:
   `openFPGALoader -f --unprotect-flash`, then `tools/spiflash.py protect` again).

@@ -20,7 +20,8 @@ make -C firmware/boot CSR_CSV=../../build/i9br_s1/csr.csv OUT=../../build/boot_i
 python3 tools/flash_image.py --images build/os_i9/gecko.load --fat build/os_i9/disk.img --fat-phys 0x50000 --bios build/boot_i9br/boot.load -o build/flash_data_i9.bin
 # write the data image to the flash at 0x200000 (tools/flash_jtag.py, or the flash tools of the boot firmware); the bitstream with the boot ROM goes to flash offset 0 as usual
 ```
-After the next power-up or `cpu_ctrl_reboot` the 6502 runs the ROM, which loads the BIOS; the BIOS then boots GeckOS from the flash table (or `netboot`).
+After the next power-up or `cpu_ctrl_reboot` the 6502 runs the ROM (since 2026-12-09: until then the i9 SoC held the 6502 in reset after power-up
+until the host released it; with `--with-bootrom` `cpu_ctrl.control.reset` now comes up 0, test `tests/test_colorlight.py`), which loads the BIOS; the BIOS then boots GeckOS from the flash table (or `netboot`).
 
 ## Tests
 `tests/test_cpu_bridge.py` (overlay, reset and `rom_enable`), `tests/test_bootrom.py` (ROM image, record format; with `RUN_SIM=1` the Verilator simulation: record present and started across 4 KB flash blocks, no record falls through to the BRAM vector, damaged record hangs, the reboot CSR

@@ -247,8 +247,9 @@ class GeckOSColorlightSoC(SoCCore):
                 # the RX CRC checker was the worst eth path at speed grade 6 (docs/COLORLIGHT-I9.md).
                 self.add_ethernet(phy=eth_mac_phy, local_ip=eth_ip, data_width=32 if eth_sys_datapath else 8)
 
-        # 6502 subsystem (soft core, bridge, MMU, BRAM) with the BRAM initialized from `firmware` (a 64 KB image of the physical blocks $00-$0F); the 6502 stays in reset
-        # until the host releases it (cpu_ctrl.control.reset). No DIP switches or display on this board.
+        # 6502 subsystem (soft core, bridge, MMU, BRAM) with the BRAM initialized from `firmware` (a 64 KB image of the physical blocks $00-$0F). With the boot ROM the
+        # 6502 runs after power-up (the ROM loads the BIOS from the flash, which boots GeckOS: the board starts by itself); without it, it stays in reset until the host
+        # releases it (cpu_ctrl.control.reset). tools/load6502.py sets the reset itself before loading. No DIP switches or display on this board.
         if firmware is not None:
             add_6502_subsystem(self,
                 bram_contents   = to_words(firmware),
@@ -259,6 +260,7 @@ class GeckOSColorlightSoC(SoCCore):
                 sdram_cache_words = sdram_cache_words,                       # main RAM cache of the CPU bridge (0 = none), never over the floppy DMA buffer
                 sdram_cache_end   = 0xEB if with_floppy else 0xEE,
                 bootrom         = __import__("bootrom").build() if with_bootrom else None,     # boot ROM overlay: loads the BIOS record from the flash after every reset (gateware/bootrom.py)
+                autorun         = with_bootrom,
             )
 
             # The SDRAM's DQM pins are tied to ground on this board: no byte mask, a write changes the whole 32-bit word. The 6502 writes single bytes: partial writes to the

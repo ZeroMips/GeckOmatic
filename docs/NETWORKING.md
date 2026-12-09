@@ -35,8 +35,13 @@ serial line that carries SLIP packets.
   (the device path needs the drive: `a:eth0`; `slipd` in place of `slipmind` adds telnet, http, echo/discard/chargen).
 - `make -C os ... LX_ETH_IP=192,168,109,64 LX_ETH_GW=192,168,109,1` sets them (the i9's BIOS uses 192.168.109.64). An image built with the default and a
   slipd started with `-i 192.168.109.64` gets no packets at all (the ARP requests are seen, nothing is answered; 2026-12-08).
-- **Open (2026-12-08, i9, 1 Gbit):** a TCP connection to telnet (port 23, `tlogin`) jams slipd: `Sending: 01 00 seq=0002 ...`, then only `input buffer overflow!`,
-  no more ping or ARP answers. Ping worked before. Being debugged in the simulation.
+- **Telnet on the i9 (2026-12-08/09, 1 Gbit).** A TCP connection to port 23 (`tlogin`) first jammed slipd with endless `input buffer overflow!`.
+  **Cause 1 (fixed 2026-12-09):** `txproc` points the shared zero page pointer `ep` at a transmit slot (`txbase`) while a received packet waits
+  for room in slipd's input stream (`rxst = 1`); the delivery then resumed in the transmit slot and streamed memory without a SLIP END.
+  `ethirq` now saves `ep` around `txproc`. **Still open:** after the connection slipd stops reading its input (presumably its buffer pool:
+  the session holds buffers); the driver then waits with the packet (`rxst = 1`, seen in the memory dump) and answers nothing else, not
+  even ARP. Ideas: drop a frame that cannot be delivered for a while (as a NIC does when the host ring is full), so ARP and ping keep
+  working; find why slipd stops reading (simulation: `tools/nettest.py` has TCP segments now).
 - `make -C os ...` adds the device and the `slipd`/`slipmind` programs to the disk automatically when `csr.csv` has the MAC (`LX_ETH`).
 - Limits: IPv4 only, no fragments, no multicast, 1536 byte packets, one packet being assembled, an unresolved peer drops the first packets.
   Delivery of a long packet needs several timer ticks when the stream is smaller than the packet.

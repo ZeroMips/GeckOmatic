@@ -97,3 +97,18 @@ def test_i9_usb_hid_elaborates():
     assert lpf.count("PULLMODE=DOWN") >= 2
     v = "".join(open(os.path.join(gw, f)).read() for f in os.listdir(gw) if f.endswith(".v"))
     assert "usb_hid_host #(" in v and "usb_clk" in v
+
+def _cpu_ctrl_reset_value(out):
+    import re
+    gw = os.path.join(out, "gateware")
+    v = "".join(open(os.path.join(gw, f)).read() for f in os.listdir(gw) if f.endswith(".v"))
+    m = re.search(r"reg\s+\[1:0\]\s+\w*cpu_ctrl_control_storage\s*=\s*2'd(\d)", v)
+    assert m, "cpu_ctrl_control_storage not found"
+    return int(m.group(1))
+
+def test_i9_bootrom_starts_the_6502_at_power_up():
+    """With the boot ROM the board starts by itself: control.reset comes up 0 (the ROM loads the BIOS, which boots GeckOS); without it the 6502 waits for the host (1)."""
+    out, _ = elaborate("--with-6502", "--firmware", "hello", "--with-bootrom")
+    assert _cpu_ctrl_reset_value(out) & 1 == 0
+    out, _ = elaborate("--with-6502", "--firmware", "hello")
+    assert _cpu_ctrl_reset_value(out) & 1 == 1
