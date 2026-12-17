@@ -13,6 +13,7 @@
 #include "ddr3.h"
 #include "timer.h"
 #include "hw.h"
+#include "net.h"
 
 #ifndef MEMTEST_BLOCKS
 #define MEMTEST_BLOCKS 64     /* 256 KiB: the BIOS tests 2 MiB, the 6502 needs about 1.5 s for this */
@@ -52,6 +53,7 @@ static void info(const char *key, uint8_t tabs)
 int main(void)
 {
 	puts_(splash);
+	net_phy_setup();                                   /* early: the autonegotiation it may restart runs while the BIOS boots */
 	puts_(" BIOS built on " BUILD_DATE "\n");
 	puts_("\n");
 	puts_(" LiteX git sha1: " LITEX_GIT_SHA "\n");

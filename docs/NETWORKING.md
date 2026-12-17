@@ -183,16 +183,23 @@ attribute of the design, like `self.eth_tx_pipe` in the SoC targets). **Not test
 Seeds 2, 7 and 8 of the full configuration (`build/geckos_ep3_s{2,7,8}`) meet **every** clock; seed 7: eth 150.9, sys 76.2, pcie_clk 85.5, pcie_pipe 89.2, pcie_rx0 107.7, serdes 178.6, crg 86.6 MHz; so does `build/geckos_ep2_s1` (stages 1+2): eth 133.0, sys 76.65.
 The eth path is fixed on every seed. `sys` is a separate, seed-dependent problem (the Wishbone crossbar's round-robin arbiter chain through the Ethernet slave decoder, 12 ns of routing in a 15 ns path on seed 13): it scatters 58-77 MHz from seed to seed, so a seed has to be picked (the project's usual way).
 
-### Colorlight i9: receive losses at 1000 Mbit/s after a cold power-up (2026-12-17, open)
-After a power cycle (bitstream `build/i9auto_s4`, direct cable to a USB adapter, r8152) the board received only 1 in 5 to 1 in 10
-frames at 1000 Mbit/s: ping lost 80-95 %, telnet logins hung. The PC sent every frame (no adapter errors), replies came back, but
-the lost frames never reached the MAC: not in the receive slots, no slot-full drops, `rx_datapath_crc_errors` and
-`preamble_errors` 0. GeckOS was idle (driver `rxst` 0, no transmit pending, the 6502 at full speed). Reseating the cable did not
-help. With the PHY limited to 10/100 (`tools/mdio.py --phy 0 --max-speed 100`: clears the 1000BASE-T advertisement in register 9
-and restarts autonegotiation; a power cycle undoes it) there were no losses: ping 10/10, several telnet sessions and `ged` in a row.
-At 1000 Mbit/s the same bitstream had worked the week before (warm reboots after a netboot), so the 1000 Mbit/s receive path
-(RGMII input timing of the i9 build) is marginal. Frames that vanish without a CRC or preamble error suggest the start of the
-frame is lost (RX_CTL/RXD sampling). Not fixed yet; until then use 100 Mbit/s on the i9.
+### Colorlight i9: losses at 1000 Mbit/s when the PHY is the 1000BASE-T slave (2026-12-17, fixed)
+After some link-ups the board lost 60-100 % of the pings at 1000 Mbit/s (direct cable to a USB RTL8153 adapter), after others none.
+The difference was the master/slave resolution of the 1000BASE-T autonegotiation, which is random between two single-port devices:
+as **master** the B50612D never lost a frame (more than 20 link-ups), as **slave** it lost most of them every time, and its 1000BASE-T
+status (register 10) showed the link partner's receiver as "not OK"; the PC's adapter counted no receive errors, the MAC no CRC or
+preamble errors. Forcing slave reproduced the loss, forcing master removed it. Not the FPGA's RGMII timing (the PHY's RX skew on or
+off and the FPGA delays were not the cause; the earlier guess "RGMII input timing" was wrong) and not GeckOS. Why the PHY's slave mode
+fails on this board is not known (the FPGA transmits on the PHY's receive clock, as LiteEth's ECP5 RGMII does).
+
+Fix: the boot firmware (`net_phy_setup()` in `firmware/boot/net.c`, called first in `main`) sets register 9 bit 10 ("multiport
+device") on the B50612D over MDIO and restarts the autonegotiation. A multiport device wins the master/slave resolution against a
+single-port device (a PC) and still negotiates normally with a switch or a forced partner; forcing master (bits 12/11) would fail
+against a partner that is forced to master too. The BIOS runs after every reset; the restart happens only when the bit is not set
+yet, so a warm reboot keeps the link (power cycle: about 3 s of autonegotiation while the BIOS starts). `net_link_wait` also checks
+the PHY's link bit (BMSR), because the speed detector reports 1000 Mbit/s for an unlinked B50612D. Checked on the i9 from the flash:
+every boot master, 0 % loss over 30 pings and a telnet session, also when the link had come up as slave before the BIOS ran.
+`tools/mdio.py --max-speed 100` is no longer needed.
 
 ### slipd blocked while a program owns the display (2026-12-17, fixed)
 Telnet stopped while xoboing ran. slipd's output (a log line per TCP segment) went to video4. While a program owns Xosera

@@ -28,6 +28,7 @@ int  net_present(void);                                    /* 1 if the SoC has t
 void net_config(const uint8_t ip[4], const uint8_t mask[4], const uint8_t gw[4]);
 void net_server(const uint8_t ip[4], uint16_t port);
 void net_show(void);                                       /* addresses, link, MAC counters */
+void net_phy_setup(void);                                  /* PHY settings at power-up (B50612D: prefer master, see net.c) */
 int  net_link_wait(uint16_t ms);                           /* waits for the PHY link; 1 if up */
 int  net_ping(const uint8_t ip[4]);                        /* 1 if answered (prints the time) */
 uint32_t net_tftp_get(const char *name, uint32_t phys);    /* file from the TFTP server into physical memory; returns its length, 0 on failure */

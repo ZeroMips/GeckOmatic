@@ -19,6 +19,7 @@ int  net_present(void) { return 0; }
 void net_config(const uint8_t ip[4], const uint8_t mask[4], const uint8_t gw[4]) { (void)ip; (void)mask; (void)gw; }
 void net_server(const uint8_t ip[4], uint16_t port) { (void)ip; (void)port; }
 void net_show(void) {}
+void net_phy_setup(void) {}
 int  net_link_wait(uint16_t ms) { (void)ms; return 0; }
 int  net_ping(const uint8_t ip[4]) { (void)ip; return 0; }
 uint32_t net_tftp_get(const char *name, uint32_t phys) { (void)name; (void)phys; return 0; }
@@ -149,6 +150,84 @@ static void rx_release(void)
 #define PHY_STATUS() 0x0b                          /* the simulation's PHY model has no status: report a 100 Mbit/s full duplex link */
 #endif
 static int link_up(void) { return PHY_STATUS() & 1; }
+
+/* ---- PHY management (MDIO, bit-banged through the ethphy_mdio CSRs of gateware/rgmii_speed.py) ---------------------------------------- */
+#ifdef ETHPHY_MDIO_W
+#define MDIO_MDC 1
+#define MDIO_OE  2
+#define MDIO_DO  4
+
+static uint8_t mdio_clk(uint8_t v)                        /* one MDC clock with MDIO_OE/MDIO_DO as given; returns the sampled MDIO */
+{
+	csr_write8(ETHPHY_MDIO_W, v);
+	csr_write8(ETHPHY_MDIO_W, v | MDIO_MDC);
+	return csr_read8(ETHPHY_MDIO_R) & 1;
+}
+
+static void mdio_bits(uint16_t v, uint8_t n)
+{
+	while (n--)
+		mdio_clk(MDIO_OE | (((v >> n) & 1) ? MDIO_DO : 0));
+}
+
+static void mdio_head(uint8_t op, uint8_t phy, uint8_t reg)   /* preamble, ST 01, OP (2 bits), PHYAD, REGAD */
+{
+	mdio_bits(0xffff, 16);
+	mdio_bits(0xffff, 16);
+	mdio_bits(((4 | op) << 10) | ((uint16_t)phy << 5) | reg, 14);
+}
+
+static uint16_t mdio_read(uint8_t phy, uint8_t reg)
+{
+	uint16_t v = 0;
+	mdio_head(2, phy, reg);
+	mdio_clk(0);                                           /* turnaround: one clock, then the PHY drives */
+	for (uint8_t i = 0; i < 16; i++)
+		v = (uint16_t)(v << 1) | mdio_clk(0);
+	return v;
+}
+
+static void mdio_write(uint8_t phy, uint8_t reg, uint16_t v)
+{
+	mdio_head(1, phy, reg);
+	mdio_bits(2, 2);                                       /* turnaround 10 */
+	mdio_bits(v, 16);
+	mdio_clk(0);
+}
+
+static int is_b50612d(uint8_t phy) { return mdio_read(phy, 2) == 0x0362 && (mdio_read(phy, 3) & 0xfff0) == 0x5e60; }
+
+/* The Colorlight i9's B50612D loses most frames at 1000 Mbit/s when the 1000BASE-T autonegotiation makes it the clock slave (seen with a
+ * USB RTL8153 on a direct cable: 60-100 % ping loss as slave, the link partner reporting "remote receiver not OK"; 0 % as master, every time;
+ * docs/COLORLIGHT-I9.md). Declaring it a multiport device (register 9 bit 10) makes it win the master/slave resolution against a single-port
+ * device (a PC) and still negotiate normally with a switch. Set on both PHY addresses (MDC/MDIO are shared); autonegotiation is restarted
+ * only when the bit was not set yet, so a warm reboot keeps the link. */
+void net_phy_setup(void)
+{
+	for (uint8_t phy = 0; phy < 2; phy++) {
+		if (!is_b50612d(phy))
+			continue;
+		uint16_t g = mdio_read(phy, 9);
+		if (g & 0x0400)
+			continue;
+		mdio_write(phy, 9, g | 0x0400);
+		mdio_write(phy, 0, mdio_read(phy, 0) | 0x1200);   /* autonegotiation on and restart */
+	}
+}
+
+static int phy_link(void)                                  /* the PHY's own link bit (an unlinked B50612D still sends a 125 MHz RX clock) */
+{
+	for (uint8_t phy = 0; phy < 2; phy++) {
+		mdio_read(phy, 1);                                 /* BMSR link is latched low: the second read is the current state */
+		if (mdio_read(phy, 1) & 4)
+			return 1;
+	}
+	return 0;
+}
+#else
+void net_phy_setup(void) {}
+static int phy_link(void) { return 1; }
+#endif
 
 static void tx_wait(void)
 {
@@ -316,7 +395,7 @@ int net_link_wait(uint16_t ms)
 {
 	net_init();
 	uint32_t t0 = ticks();
-	while (!link_up()) {
+	while (!link_up() || !phy_link()) {
 		if (ticks() - t0 > MS(ms))
 			return 0;
 	}

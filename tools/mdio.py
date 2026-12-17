@@ -80,6 +80,8 @@ def describe(m, phy):
         stat1000 = m.read(phy, 10)
         lpa = m.read(phy, 5)
         out += "\n        partner 10/100 abilities %04x, 1000BASE-T status %04x, aux status %04x" % (lpa, stat1000, aux)
+        if stat1000 & 0x0800 or stat1000 & 0x4000:              # 1000BASE-T: which side is the clock master (the i9 loses frames as slave, docs/NETWORKING.md)
+            out += "\n        1000BASE-T %s, multiport %s" % ("master" if stat1000 & 0x4000 else "SLAVE", "on" if m.read(phy, 9) & 0x0400 else "off")
     return out
 
 def main():
