@@ -238,9 +238,24 @@ endset  plp
 	rts
         .)
 
+/*
+ * The stack pointer of a new thread x (TH_TASK and the task's TT_NTHREADS are set already).
+ * LiteX port fix: upstream csa65 starts every thread at $FF, but all threads of a task share the task's stack page. A second thread
+ * (FORKT: slipd starts one to load tlogin for a telnet connection) overwrote the stack of the first one, which then returned into
+ * garbage and stopped on a BRK (found 2026-12-11 with the thread table: slipd's thread in TS_BRK, SP $03). The page is split now:
+ * the first thread from $FF, the second from $9F, any further one from $3F (threads end in any order, so this is a heuristic; slipd
+ * has at most two).
+ */
 initsp	.(
-	lda #<-1		;STACKSIZE-1
-	;ldx actThread
+	ldy threadTab + TH_TASK,x
+	lda taskTab + TT_NTHREADS,y
+	ldy #$ff
+	cmp #2
+	bcc set			; the first thread
+	ldy #$9f
+	beq set			; the second
+	ldy #$3f
+set	tya
 	sta threadTab + TH_SP,x
 	rts
 	.)

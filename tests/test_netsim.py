@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 #
 # GeckOS network end to end in the Verilator simulation: the SoC with the LiteEth MAC (sim PHY model) and the netport CSRs
-# (gateware/netport.py), GeckOS with the eth0 driver and the distribution disk, `slipmind -i 192.168.0.64 a:eth0` on the shell. The test
+# (gateware/netport.py), GeckOS with the eth0 driver and the distribution disk; init starts `slipd -i 192.168.0.64 a:eth0` at boot
+# (os/arch/litex/lx_lsh.a65, LX_SLIPD; no Xosera here, so its output goes to the null device). The test
 # injects an ARP request and ICMP echo requests as a host would and expects the ARP reply and an echo reply with matching ident,
 # sequence number, data and valid checksums. Very slow (about 10 minutes to the shell, the 6502 is simulated at kHz speed):
 #   RUN_NET_SIM=1 python3 -m pytest -q tests/test_netsim.py
@@ -38,7 +39,7 @@ class TestNetworkSim(unittest.TestCase):
                             "--output-dir", OUT_DIR], check=True, capture_output=True, timeout=1800)
             subprocess.run(["make", "-C", os.path.join(ROOT, "os"), "OUT=" + OS_DIR, "CSR_CSV=" + os.path.join(OUT_DIR, "csr.csv")],
                            check=True, capture_output=True, timeout=900)
-            self.assertTrue(os.path.exists(os.path.join(OS_DIR, "bin", "slipmind")), "the build has no network programs (no MAC in csr.csv?)")
+            self.assertTrue(os.path.exists(os.path.join(OS_DIR, "bin", "slipd")), "the build has no network programs (no MAC in csr.csv?)")
             sim = spawn([sys.executable, os.path.join(ROOT, "sim", "sim_geckos.py"), "--host-bridge", "--with-ethernet", *os.environ.get("SIM_ETH_ARGS", "").split(), "--tcp-port", str(SIM_PORT),
                          "--output-dir", OUT_DIR], os.path.join(logs, "netsim_sim.log"))
             self.assertTrue(wait_port(SIM_PORT, 900), "the simulation did not open its UARTBone port")
@@ -69,11 +70,12 @@ class TestNetworkSim(unittest.TestCase):
                     return False
 
                 self.assertTrue(wait_text("# ok!", 1800), "no shell: " + repr(con.text[-200:]))
+                time.sleep(60)                                       # init starts slipd after the shell
                 con.text = ""
-                for ch in "slipmind -i 192.168.0.64 a:eth0\r":
+                for ch in "ps\r":
                     con.send(ch)
                     time.sleep(0.3)
-                self.assertTrue(wait_text("tcpinit", 900), "slipmind did not start: " + repr(con.text[-200:]))
+                self.assertTrue(wait_text("slipd", 300), "slipd is not running: " + repr(con.text[-300:]))
 
                 port.send(nettest.arp_request())
                 fr = port.recv_wait(900, lambda f: f["kind"] == "arp" and f.get("op") == 2)
@@ -95,6 +97,31 @@ class TestNetworkSim(unittest.TestCase):
                 self.assertTrue(reply["ip_ok"] and reply["icmp_ok"], "bad checksums")
                 self.assertEqual((reply["ip_src"], reply["ip_dst"]), (nettest.SoC_IP, nettest.HOST_IP))
                 print("echo reply after %d request(s)" % seq)
+
+                # telnet: slipd starts tlogin through a second thread and forkto (the stack split in kernel/kenv.a65 and the slipd
+                # forkto patch, os/arch/litex/sysapps/slipd/rsh-forkto.patch); the login prompt must arrive
+                sport, iss = 40023, 0x1000
+                port.send(nettest.tcp_frame(sport, 23, iss, 0, 0x02, options=nettest.LINUX_SYN_OPTIONS))
+                fr = port.recv_wait(900, lambda f: f["kind"] == "tcp" and f["dport"] == sport and f["flags"] & 0x12 == 0x12)
+                self.assertIsNotNone(fr, "no SYN-ACK from port 23")
+                synack = nettest.parse_frame(fr)
+                self.assertEqual(synack["ack"], iss + 1)
+                self.assertTrue(synack["tcp_ok"], "bad TCP checksum")
+                rcv = synack["seq"] + 1
+                port.send(nettest.tcp_frame(sport, 23, iss + 1, rcv, 0x10))
+                text, end = b"", time.time() + 1800
+                while b"login:" not in text and time.time() < end:
+                    fr = port.recv_wait(300, lambda f: f["kind"] == "tcp" and f["dport"] == sport)
+                    if fr is None:
+                        break
+                    seg = nettest.parse_frame(fr)
+                    if seg["data"] and seg["seq"] == rcv:
+                        text += seg["data"]
+                        rcv += len(seg["data"])
+                        port.send(nettest.tcp_frame(sport, 23, iss + 1, rcv, 0x10))
+                self.assertIn(b"login:", text, "no login prompt over telnet: %r" % text[-200:])
+                port.send(nettest.tcp_frame(sport, 23, iss + 1, rcv, 0x04))      # reset: done
+                print("telnet login prompt received")
             finally:
                 bus.close()
         finally:

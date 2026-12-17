@@ -95,6 +95,7 @@ sv5	.byt 0
 rxst	.byt 0		; 1 = an IP packet is being delivered to the stream
 rxesc	.byt 0		; second byte of a SLIP escape still to be written
 rxfin	.byt 0		; the packet is complete, the END byte is still to be written
+rxage	.byt 0		; timer ticks (50 Hz) without a byte taken by the stream: the packet is dropped at RXAGE_MAX
 rxlen	.word 0
 rxslot	.byt 0
 pend	.byt 0
@@ -115,10 +116,12 @@ arp	.dsb 40		; ARP cache: 4 entries of MAC (6) and IP (4)
 prg3	  cmp #DC_RES
 	  beq ethini
 	  cmp #DC_IRQ
-	  beq ethirq
-	  cmp #DC_TIMER
-	  beq ethtmr
-	  jmp others
+	  bne p3a
+	  jmp ethirq
+p3a	  cmp #DC_TIMER
+	  bne p3b
+	  jmp ethtmr
+p3b	  jmp others
 
 ethini	  .(
 	  lda #0
@@ -158,7 +161,10 @@ drained	  WRITE8(ETHMAC_SRAM_WRITER_EV_ENABLE, 1)
 	  rts
 	  .)
 
-ethtmr	  lda txwait
+ethtmr	  lda rxst			; a packet waits for room in the stream: age it
+	  beq tmr1
+	  inc rxage
+tmr1	  lda txwait
 	  beq ethirq
 	  dec txwait
 ethirq	  jsr mapin
@@ -259,15 +265,16 @@ havef	  lda ETHMAC_SRAM_WRITER_SLOT
 	  bcs done
 	  lda #1
 	  sta rxst
+	  lda #LXS_END			; every packet starts with an END (RFC 1055): it closes the fragment of a packet that was
+	  sta rxesc			; dropped halfway (slipd discards that one and the empty packet between two ENDs)
 	  lda #0
-	  sta rxesc
 	  sta rxfin
+	  sta rxage
 send	  bit status			; does anybody read the packets?
 	  bpl done
 sl	  lda rxesc
 	  beq nores
-	  ldx outstr
-	  jsr PUTC
+	  jsr rxput
 	  bcs blocked
 	  lda #0
 	  sta rxesc
@@ -285,8 +292,7 @@ more	  ldy #0
 	  beq esc1
 	  cmp #LXS_ESC
 	  beq esc2
-	  ldx outstr
-	  jsr PUTC
+	  jsr rxput
 	  bcs blocked
 	  jsr incep
 	  jmp sl
@@ -295,8 +301,7 @@ esc1	  lda #LXS_ESC_END
 esc2	  lda #LXS_ESC_ESC
 	  sta pend
 	  lda #LXS_ESC
-	  ldx outstr
-	  jsr PUTC
+	  jsr rxput
 	  bcs blocked
 	  jsr incep
 	  lda pend
@@ -305,8 +310,7 @@ esc2	  lda #LXS_ESC_ESC
 endpkt	  lda #1
 	  sta rxfin
 fin	  lda #LXS_END
-	  ldx outstr
-	  jsr PUTC
+	  jsr rxput
 	  bcs blocked
 done	  lda #0
 	  sta rxst
@@ -316,8 +320,20 @@ done	  lda #0
 	  jmp next
 blocked	  cmp #E_EOF			; the reader has gone: drop the frame
 	  beq done
+	  lda rxage			; the stream is full: after RXAGE_MAX timer ticks without progress (one second) the
+	  cmp #RXAGE_MAX		; packet is dropped, so that a reader that stopped reading does not stop everything
+	  bcs done			; else (ARP answers, the next packets)
 end	  rts
 	  .)
+
+RXAGE_MAX = 50
+
+rxput	  ldx outstr			; a byte into the stream; C = 1: not taken (A = error). Progress resets the age.
+	  jsr PUTC
+	  bcs rp1
+	  ldx #0
+	  stx rxage
+rp1	  rts
 
 incep	  inc ep
 	  bne ie1

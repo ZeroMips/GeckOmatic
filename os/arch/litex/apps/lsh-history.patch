@@ -40,15 +40,14 @@
  	.text
  
  	stx instr
-@@ -672,51 +690,396 @@
+@@ -672,51 +690,395 @@
  	ldy #>promptxt
  	jsr txtout
  
 -	ldy #0
 -	sty prev
 +	lda #0
-+	sta prev
-+	sta len
++	sta len		; prev is kept from the last line, the LF of a CR LF (telnet) may come with the next read
 +	sta cur
 +	sta hpos
  l0
@@ -217,11 +216,12 @@
  backspace
 -	cpy #0
 -	beq l0
+-	dey
 +	lda cur
 +	beq l0j
 +	dec cur
 +	lda #8
-+	jsr putc
+ 	jsr putc
 +delete	lda cur
 +	cmp len
 +	bcs l0j
@@ -235,8 +235,9 @@
 +	clc
 +	adc #1
 +	jsr backn
-+	jmp l0
-+
+ 	jmp l0
+ 
+-endline	lda #0
 +insert	ldy len
 +	cpy #BUFLEN-1
 +	bcs l0j
@@ -245,20 +246,21 @@
 +	beq il2
 +	lda buf-1,y
 +	sta buf,y
- 	dey
++	dey
 +	jmp il
 +il2	lda t0
-+	sta buf,y
+ 	sta buf,y
 +	inc len
 +	inc cur
- 	jsr putc
++	jsr putc
 +	jsr tailout
 +	lda len
 +	sec
 +	sbc cur
 +	jsr backn
 +	jmp l0
-+
+ 
+-	lda #<buf
 +killall	lda cur
 +	jsr backn
 +	lda #0
@@ -275,9 +277,8 @@
 +	jsr backn
 +	lda cur
 +	sta len
- 	jmp l0
- 
--endline	lda #0
++	jmp l0
++
 +; ---- history
 +up	lda hpos
 +	cmp hcnt
@@ -325,7 +326,7 @@
 +	jsr setslot
 +sh2	ldy #0
 +sh3	lda (hp),y
- 	sta buf,y
++	sta buf,y
 +	beq sh4
 +	iny
 +	bne sh3
@@ -345,8 +346,7 @@
 +	lda t0
 +	jsr backn
 +l0j2	jmp l0
- 
--	lda #<buf
++
 +; the line is complete: store it, put the cursor to the end
 +endline	jsr toend
 +	ldy len
@@ -458,3 +458,24 @@
  	rts
  	.)
  
+@@ -1289,8 +1651,18 @@
+ 	.)
+ 
+ 	; reset the machine
+-bic_reset .(
+-	jmp ($fffc)
++bic_reset .(		; GECKOS-V2 LOCAL. a hardware reset through the reboot device, as "echo x" into it
++	lda #<rbname		; the jump through the reset vector restarted the kernel with Xosera, the timers and the
++	ldy #>rbname		; interrupt sources still running, and the video consoles stayed silent
++	ldx #OPEN_WR
++	jsr fopen
++	bcs vec			; no reboot device
++	lda #"x"
++	sec
++	jsr fputc
++wt	jmp wt			; the device takes the byte within a timer tick
++vec	jmp ($fffc)
++rbname	.asc "a", ":reboot", 0
+ 	.)
+ 
+ 	; input redirection from STDIN

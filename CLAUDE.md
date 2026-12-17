@@ -65,12 +65,13 @@ Never `pkill -f`/`pgrep -f` with a pattern that also matches your own shell comm
   see `os/README.md`). The floppy block driver `devices/drv_floppy.a65` (drive `d:`, track cache) is built in when the gateware has the floppy reader.
 - `third_party/xa65` (submodule, `fachat/xa65` at 3be0929; built with `make -C third_party/xa65/xa`, binaries on PATH via `env.sh`).
   Beware: xa does 24-bit arithmetic only.
-- `third_party/GeckOS-V2` (submodule, `fachat/GeckOS-V2` at 2f28ba3, GPL-2.0, unmodified): never edit it, the port overrides files through the
+- `third_party/GeckOS-V2` (submodule, `fachat/GeckOS-V2` at d76109c, GPL-2.0, unmodified): never edit it, the port overrides files through the
   include order (xa runs in `os/arch/litex`). csa65 is built NMOS (`#undef CMOSCPU`). SYSPORT is not used by the port.
 - Test flow: `make -C os OUT=../build/os_sim CSR_CSV=../build/sim_geckos/csr.csv` (lsh) and the same with
   `OUT=../build/os_sim_mon LX_SHELL=mon`, then `RUN_SIM=1 python3 -m pytest -q tests/test_sim.py`. Needs `mformat`/`mcopy` (mtools). Debug a boot with `sim/sim_geckos.py --trace [--trace-all N]` and
   `tools/symtrace.py` (maps the access trace to routines using the xa `.lab` files).
 - Do not kill processes with `pkill -f`/`pgrep -f` patterns that match your own command line; use exact PIDs.
+- Network at boot: init starts `slipd` on `a:eth0` (`LX_SLIPD`, address `LX_ETH_IP`); telnet works (login c64/guest). Port fixes still local (docs/NETWORKING.md): thread stacks (`kernel/kenv.a65`, upstream PR #118 open), tlogin's shell and echo (`apps/tlogin-shell.patch`), under `os/arch/litex`; the `Exec`, null device and slipd forkto fixes are upstream (#119-#121).
 - `lsh` has line editing and a command line history (Up/Down, Left/Right, Home/End, Delete): `os/arch/litex/apps/lsh-history.patch` replaces its `readline` when the Makefile builds the disk program (os/README.md); test `RUN_SIM=1 tests/test_lsh_history.py`.
 
 ## Hardware

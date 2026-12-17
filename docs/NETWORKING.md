@@ -35,13 +35,36 @@ serial line that carries SLIP packets.
   (the device path needs the drive: `a:eth0`; `slipd` in place of `slipmind` adds telnet, http, echo/discard/chargen).
 - `make -C os ... LX_ETH_IP=192,168,109,64 LX_ETH_GW=192,168,109,1` sets them (the i9's BIOS uses 192.168.109.64). An image built with the default and a
   slipd started with `-i 192.168.109.64` gets no packets at all (the ARP requests are seen, nothing is answered; 2026-12-08).
-- **Telnet on the i9 (2026-12-08/09, 1 Gbit).** A TCP connection to port 23 (`tlogin`) first jammed slipd with endless `input buffer overflow!`.
-  **Cause 1 (fixed 2026-12-09):** `txproc` points the shared zero page pointer `ep` at a transmit slot (`txbase`) while a received packet waits
-  for room in slipd's input stream (`rxst = 1`); the delivery then resumed in the transmit slot and streamed memory without a SLIP END.
-  `ethirq` now saves `ep` around `txproc`. **Still open:** after the connection slipd stops reading its input (presumably its buffer pool:
-  the session holds buffers); the driver then waits with the packet (`rxst = 1`, seen in the memory dump) and answers nothing else, not
-  even ARP. Ideas: drop a frame that cannot be delivered for a while (as a NIC does when the host ring is full), so ARP and ping keep
-  working; find why slipd stops reading (simulation: `tools/nettest.py` has TCP segments now).
+- **slipd starts at boot (2026-12-11).** init starts `c:slipd -i <LX_ETH_IP> a:eth0` after the shells (`os/arch/litex/lx_lsh.a65`, built in
+  when the MAC is there; `LX_SLIPD=` leaves it to the user). It has no input; its output (upstream slipd always prints a line per TCP
+  segment sent) goes to video4 with Xosera, else to the null device. Do not start a second slipd by hand: eth0 is taken.
+  The null device needed a fix for that (upstream bug: `DC_GS` returned the stream number in A, the kernel took it for an error code;
+  `>a:nuldev` never worked either). Fixed upstream by our PR fachat/GeckOS-V2#121 (merged 2026-12-11).
+- **The driver drops a packet that slipd does not take (2026-12-11).** A packet waiting for room in slipd's input stream is dropped
+  after one second without progress (`rxage`, counted in timer ticks), and every packet starts with a SLIP END (RFC 1055), so a packet
+  cut off halfway becomes a bad packet that slipd discards. ARP and the next packets keep working whatever slipd does (checked on the
+  i9: ARP still answered with slipd stuck).
+- **Telnet works (2026-12-11, i9).** `telnet 192.168.109.64`, login `c64`, password `guest` (tlogin's built-in account), then an
+  `lsh` in `c:`; several sessions one after the other. Four bugs were in the way, three of them upstream (traced on the board with the
+  kernel's thread table and slipd's own variables read over the bridge):
+  1. eth0: `txproc` pointed the shared pointer `ep` at a transmit slot while a received packet waited for room in slipd's stream; the
+     delivery resumed in the transmit slot (endless `input buffer overflow!`). `ethirq` saves `ep` (2026-12-09).
+  2. Kernel, csa65 (upstream): every thread started with SP $FF, but all threads of a task share its stack page. slipd's second thread
+     (it loads tlogin) overwrote the main thread's stack; slipd stopped on a BRK (thread state TS_BRK, SP $03). `initsp` in
+     `os/arch/litex/kernel/kenv.a65` splits the page: first thread $FF, second $9F, more $3F. Sent as fachat/GeckOS-V2#118: Andre
+     wants a deterministic scheme (a fixed stack slot per thread, freed when the thread ends) and thinks about it; the port keeps this.
+  3. slipd (upstream): its thread passed `forkto` a command line without the closing empty argument; forkto copied on through the
+     buffer and failed with E_FNAMLEN, slipd closed the connection. Fixed upstream by our PR #120 (merged 2026-12-11).
+  4. lib6502 `Exec` (upstream): started the program with A/Y = its start address instead of its command line, so a program started
+     with `exec` (lsh from tlogin) parsed its own code as options. Fixed upstream by our PR #119 (merged 2026-12-11): `Exec` passes
+     `LT_CMDPARS` as libfork does. tlogin now starts `c:lsh -v -d c:` (`os/arch/litex/apps/tlogin-shell.patch`): slipd's tasks are in drive `a:` (init gives
+     no directory), where no command is found.
+  Echo: upstream tlogin hands the echo back to the client after the password, and lsh's line editor echoes too (every character
+  twice). The tlogin patch keeps the server echo and adds suppress-go-ahead (character mode: line editing, Backspace, history work
+  in `telnet`); the line editor keeps its last character across reads, so the LF of CR LF does not end an empty line.
+  Test: `RUN_NET_SIM=1 tests/test_netsim.py` waits for the login prompt over TCP. Debugging note: slipd prints a line per segment; if
+  that goes to the serial console and nobody reads the crossover UART, slipd blocks on it and TCP times out (start it with output on
+  video4 or the null device, as init does).
 - `make -C os ...` adds the device and the `slipd`/`slipmind` programs to the disk automatically when `csr.csv` has the MAC (`LX_ETH`).
 - Limits: IPv4 only, no fragments, no multicast, 1536 byte packets, one packet being assembled, an unresolved peer drops the first packets.
   Delivery of a long packet needs several timer ticks when the stream is smaller than the packet.
@@ -159,3 +182,14 @@ attribute of the design, like `self.eth_tx_pipe` in the SoC targets). **Not test
 | 1+2+3 | 1: 138.0, 13: 129.2, 5: 143.5, 6: 143.8, 7: 150.9, 2: 138.7, 3: 156.6, 8: 153.8 (all 8 pass) | 72.1, 64.9, 69.3, 66.8, 76.2, 77.7, 68.8, 80.1 |
 Seeds 2, 7 and 8 of the full configuration (`build/geckos_ep3_s{2,7,8}`) meet **every** clock; seed 7: eth 150.9, sys 76.2, pcie_clk 85.5, pcie_pipe 89.2, pcie_rx0 107.7, serdes 178.6, crg 86.6 MHz; so does `build/geckos_ep2_s1` (stages 1+2): eth 133.0, sys 76.65.
 The eth path is fixed on every seed. `sys` is a separate, seed-dependent problem (the Wishbone crossbar's round-robin arbiter chain through the Ethernet slave decoder, 12 ns of routing in a 15 ns path on seed 13): it scatters 58-77 MHz from seed to seed, so a seed has to be picked (the project's usual way).
+
+### Colorlight i9: receive losses at 1000 Mbit/s after a cold power-up (2026-12-17, open)
+After a power cycle (bitstream `build/i9auto_s4`, direct cable to a USB adapter, r8152) the board received only 1 in 5 to 1 in 10
+frames at 1000 Mbit/s: ping lost 80-95 %, telnet logins hung. The PC sent every frame (no adapter errors), replies came back, but
+the lost frames never reached the MAC: not in the receive slots, no slot-full drops, `rx_datapath_crc_errors` and
+`preamble_errors` 0. GeckOS was idle (driver `rxst` 0, no transmit pending, the 6502 at full speed). Reseating the cable did not
+help. With the PHY limited to 10/100 (`tools/mdio.py --phy 0 --max-speed 100`: clears the 1000BASE-T advertisement in register 9
+and restarts autonegotiation; a power cycle undoes it) there were no losses: ping 10/10, several telnet sessions and `ged` in a row.
+At 1000 Mbit/s the same bitstream had worked the week before (warm reboots after a netboot), so the 1000 Mbit/s receive path
+(RGMII input timing of the i9 build) is marginal. Frames that vanish without a CRC or preamble error suggest the start of the
+frame is lost (RX_CTL/RXD sampling). Not fixed yet; until then use 100 Mbit/s on the i9.

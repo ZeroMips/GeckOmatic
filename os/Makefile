@@ -60,6 +60,13 @@ ifneq ($(LX_ETH_GW),)
 XAFLAGS += -DLX_ETH_GW=$(LX_ETH_GW)
 endif
 # Xosera console video1..video4 (devices/con_xosera.a65) and an lsh on video1: the SoC has Xosera (constant xosera_base in csr.csv)
+# slipd starts at boot (lx_lsh.a65) with the driver's address (LX_ETH_IP); LX_SLIPD= (empty) leaves it to the user
+LX_SLIPD ?= $(LX_ETH)
+comma := ,
+ifneq ($(LX_SLIPD),)
+XAFLAGS += -DLX_SLIPD -DLX_ETH_IPS='"$(if $(LX_ETH_IP),$(subst $(comma),.,$(LX_ETH_IP)),192.168.0.64)"'
+endif
+
 LX_XOSERA ?= $(shell grep -q '^constant,xosera_base,' $(CSR_CSV) && echo 1)
 ifneq ($(LX_XOSERA),)
 XAFLAGS += -DLX_XOSERA
@@ -211,8 +218,15 @@ $(OUT)/bin/basic: $(wildcard $(GECKOS)/sysapps/basic/*.a65) $(GECKOS)/apps/commo
 $(OUT)/bin/testcon: $(GECKOS)/tests/testcon.a65 $(GECKOS)/apps/common.a65 | $(OUT)/bin
 	cd $(GECKOS)/tests && xa -I$(GECKOS)/include -I$(GECKOS)/apps -R -LLIB6502 testcon.a65 -o $@
 
-$(foreach a,httpd telnet tlogin,$(OUT)/bin/$(a)): $(OUT)/bin/%: $(GECKOS)/apps/inet/%.a65 | $(OUT)/bin
+$(foreach a,httpd telnet,$(OUT)/bin/$(a)): $(OUT)/bin/%: $(GECKOS)/apps/inet/%.a65 | $(OUT)/bin
 	cd $(GECKOS)/apps/inet && xa -k -I$(GECKOS)/include -R -LLIB6502 $*.a65 -o $@
+
+# tlogin starts the shell with -d c: like the console shells (arch/litex/apps/tlogin-shell.patch; upstream starts plain c:lsh, which finds no commands)
+$(OUT)/tlogin.a65: $(GECKOS)/apps/inet/tlogin.a65 $(ARCH)/apps/tlogin-shell.patch | $(OUT)
+	patch -s -o $@ $(GECKOS)/apps/inet/tlogin.a65 $(ARCH)/apps/tlogin-shell.patch
+
+$(OUT)/bin/tlogin: $(OUT)/tlogin.a65 | $(OUT)/bin
+	cd $(GECKOS)/apps/inet && xa -k -I$(GECKOS)/include -R -LLIB6502 $(OUT)/tlogin.a65 -o $@
 
 # slipd's file-system-over-TCP client (fstcp) connects to FSTCP_SERVER_IP:8090 (default 192.168.0.1) at start and retransmits its SYN for ever when nothing answers: the
 # output queue (3 packets) and the buffer pool fill up, "bfree: owncnt zero" and "input buffer overflow!" follow and slipd stops answering (found on the Colorlight i9 with

@@ -7,6 +7,8 @@
 #
 #   tools/mdio.py --csr-csv build/i9br_s2/csr.csv            # link state of the PHYs at MDIO addresses 0 and 1 (BMSR, speed, partner abilities)
 #   tools/mdio.py --csr-csv CSV --phy 0 --reg 0x10           # one register
+#   tools/mdio.py --csr-csv CSV --phy 0 --max-speed 100      # advertise 10/100 only and restart autonegotiation (1000: all again);
+#                                                            # lasts until the PHY is reset (power cycle)
 
 import argparse
 import time
@@ -45,6 +47,28 @@ class Mdio:
         self.w.write(0)
         return v
 
+    def write(self, phy, reg, value):
+        for _ in range(32):
+            self._bit(1)
+        for b in (0, 1, 0, 1):                                  # ST = 01, OP = 01 (write)
+            self._bit(b)
+        for i in range(4, -1, -1):
+            self._bit(phy >> i & 1)
+        for i in range(4, -1, -1):
+            self._bit(reg >> i & 1)
+        self._bit(1); self._bit(0)                              # turnaround: 10, driven by us
+        for i in range(15, -1, -1):
+            self._bit(value >> i & 1)
+        self.w.write(0)
+
+def max_speed(m, phy, speed):
+    """Advertise 1000BASE-T (register 9, bits 8 and 9) only for speed 1000, then restart autonegotiation (BMCR bit 9)."""
+    gctl = m.read(phy, 9)
+    gctl = gctl | 0x0300 if speed >= 1000 else gctl & ~0x0300
+    m.write(phy, 9, gctl)
+    m.write(phy, 0, m.read(phy, 0) | 0x1200)                    # autonegotiation on and restart
+    return gctl
+
 def describe(m, phy):
     bmsr = m.read(phy, 1)
     bmsr = m.read(phy, 1)                                       # latched: the second read is the current state
@@ -66,12 +90,18 @@ def main():
     ap.add_argument("--port", type=int, default=1234)
     ap.add_argument("--phy", type=int, default=None)
     ap.add_argument("--reg", type=lambda x: int(x, 0), default=None)
+    ap.add_argument("--max-speed", type=int, choices=(100, 1000), default=None)
     a = ap.parse_args()
     bus = RemoteClient(host=a.host, port=a.port, csr_csv=a.csr_csv)
     bus.open()
     try:
         m = Mdio(bus.regs)
-        if a.reg is not None:
+        if a.max_speed is not None:
+            phy = a.phy or 0
+            print("PHY %d: 1000BASE-T control %04x, autonegotiation restarted" % (phy, max_speed(m, phy, a.max_speed)))
+            time.sleep(4)
+            print(describe(m, phy))
+        elif a.reg is not None:
             print("%04x" % m.read(a.phy or 0, a.reg))
         else:
             for phy in ([a.phy] if a.phy is not None else (0, 1)):

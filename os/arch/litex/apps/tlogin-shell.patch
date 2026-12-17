@@ -1,0 +1,26 @@
+--- tlogin.a65
++++ tlogin.a65
+@@ -161,8 +161,11 @@
+ 	.asc 13,10, "OS/A65 operating system"
+ 	.asc 13,10, "http:/","/www.6502.org/users/andre/osa/index.html"
+ 	.asc 13,10,13,10, "login: ",0
+-ptext	.asc "password: ", TEL_IAC, TEL_WILL, TEL_ECHO, 0
+-etext	.asc TEL_IAC, TEL_WONT, TEL_ECHO, 13,10,0 
++	/* GECKOS-V2 LOCAL. the server echoes from the password on (the shell's line editor echoes and edits), and with
++	 * suppress-go-ahead the client sends each key at once; the client's answers arrive while getline still filters them.
++	 * Upstream switched the echo back to the client after the password, and every character came twice. */
++ptext	.asc "password: ", TEL_IAC, TEL_WILL, TEL_ECHO, TEL_IAC, TEL_WILL, TEL_SUPPRESSGA, 0
++etext	.asc 13,10,0 
+ 
+ errsh	.asc 13,10,"Could not open shell!",13,10,0
+ 
+@@ -170,7 +173,8 @@
+ pw_passwd
+ 	.asc "guest",0		/* replace this with login password */
+ pw_shell
+-	.asc "c:lsh",0,0	/* replace this with shell to exec when
++	.asc "c:lsh",0,"-v",0,"-d",0,"c:",0,0	/* GECKOS-V2 LOCAL. -v -d c: as for the console shells (in drive a:, inherited from slipd, no command is found) */
++	/* replace this with shell to exec when
+ 				   login takes place - cwd as given to 
+ 				   tlogin, i.e. as given to slipd. */
+ 

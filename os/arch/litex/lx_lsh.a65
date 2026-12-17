@@ -62,6 +62,25 @@ end_auto
 end_auto
 	.)
 #endif
+#ifdef LX_SLIPD
+        /* slipd on eth0 with the driver's address: the network is up after boot (no input; its log on video4 with Xosera, else nowhere) */
+        .(
+        .word end_auto
+        .byt PK_LIB+PK_AUTOEXEC                 ; is lib6502 program (no restart: it would loop when eth0 is taken)
+        .word 0         ; P_ADDR ignored
+        .byt 16         ; P_RAM (ignored for PK_LIB)
+        .byt 128        ; P_SHARED
+        .byt 0          ; P_PRIORITY
+#ifdef LX_XOSERA
+        .byt $ff,5      ; P_DEV: no input, output on video4
+#else
+        .byt $ff,1      ; P_DEV: no input, output to the null device
+#endif
+        .byt BOOTDRV,":slipd",0,"-i",0,LX_ETH_IPS,0,"a:eth0",0
+	.byt 0		; end of cmdline
+end_auto
+	.)
+#endif
 
 	.)
 
