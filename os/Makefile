@@ -232,11 +232,21 @@ $(OUT)/bin/tlogin: $(OUT)/tlogin.a65 | $(OUT)/bin
 # output queue (3 packets) and the buffer pool fill up, "bfree: owncnt zero" and "input buffer overflow!" follow and slipd stops answering (found on the Colorlight i9 with
 # a direct cable; the same jam as on the Versa). Off by default; SLIPD_FLAGS='-DFSTCP_SERVER_IP=a,b,c,d' (and no -DNO_FSTCP) has a server.
 SLIPD_FLAGS ?= -DNO_FSTCP
-$(OUT)/bin/slipd: $(wildcard $(GECKOS)/sysapps/slipd/*.a65) $(GECKOS)/sysapps/slipd/sltcp.def | $(OUT)/bin
-	cd $(GECKOS)/sysapps/slipd && XAINPUT=$(GECKOS)/include xa -k -R -LOSA2KERNEL -LLIB6502 $(SLIPD_FLAGS) main.a65 -o $@
+# slipd is assembled from a copy with the patches in arch/litex/sysapps/slipd (GeckOS-V2 stays unmodified). rsh-crlf.patch: telnet
+# output gets a CR in front of a bare LF (text files, cat), as the serial console and the Xosera console do.
+SLIPD_SRC = $(OUT)/slipd_src
+SLIPD_PATCHES = $(wildcard $(ARCH)/sysapps/slipd/*.patch)
+$(SLIPD_SRC)/main.a65: $(wildcard $(GECKOS)/sysapps/slipd/*.a65) $(GECKOS)/sysapps/slipd/sltcp.def $(SLIPD_PATCHES)
+	rm -rf $(SLIPD_SRC).tmp && mkdir -p $(SLIPD_SRC).tmp
+	cp $(GECKOS)/sysapps/slipd/*.a65 $(GECKOS)/sysapps/slipd/*.def $(GECKOS)/sysapps/slipd/*.h $(SLIPD_SRC).tmp/
+	cd $(SLIPD_SRC).tmp && for p in $(SLIPD_PATCHES); do patch -s -p0 < $$p || exit 1; done
+	rm -rf $(SLIPD_SRC) && mv $(SLIPD_SRC).tmp $(SLIPD_SRC)
 
-$(OUT)/bin/slipmind: $(wildcard $(GECKOS)/sysapps/slipd/*.a65) $(GECKOS)/sysapps/slipd/sltcp.def | $(OUT)/bin
-	cd $(GECKOS)/sysapps/slipd && XAINPUT=$(GECKOS)/include xa -k -R -LOSA2KERNEL -LLIB6502 -DNO_WWW -DNO_FSTCP -DNO_TEST -DNO_RSH main.a65 -o $@
+$(OUT)/bin/slipd: $(SLIPD_SRC)/main.a65 | $(OUT)/bin
+	cd $(SLIPD_SRC) && XAINPUT=$(GECKOS)/include xa -k -R -LOSA2KERNEL -LLIB6502 $(SLIPD_FLAGS) main.a65 -o $@
+
+$(OUT)/bin/slipmind: $(SLIPD_SRC)/main.a65 | $(OUT)/bin
+	cd $(SLIPD_SRC) && XAINPUT=$(GECKOS)/include xa -k -R -LOSA2KERNEL -LLIB6502 -DNO_WWW -DNO_FSTCP -DNO_TEST -DNO_RSH main.a65 -o $@
 
 # FAT floppy image (mtools) with the programs, loaded at physical address DISK_ADDR. EXTRA_DISK_FILES: more files for the disk (the programs of tools/gkrun.py, docs/GECKOS-DEV.md).
 EXTRA_DISK_FILES ?=

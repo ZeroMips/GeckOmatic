@@ -1,0 +1,33 @@
+--- rsh.a65
++++ rsh.a65
+@@ -475,10 +475,20 @@
+ wrl
+ 	jsr GETC
+ 	bcs nobyt
+-
++	cmp #10			; GECKOS-V2 LOCAL. a bare LF (text files) goes out as CR LF, as telnet wants
++	bne wput
++	pha
++	lda rshlast
++	cmp #13
++	beq wlf
++	lda #13
+ 	sta (pd),y
+ 	iny
+-	cpy #64
++wlf	pla
++wput	sta (pd),y
++	sta rshlast
++	iny
++	cpy #63			; room for a CR LF
+ 	bcc wrl
+ nobyt
+ 	tya
+@@ -642,6 +652,7 @@
+ stde	.byt 0
+ pid	.word 0
+ forkb	.dsb MAXBUF
++&&&rshlast .dsb 1	; GECKOS-V2 LOCAL. the last byte sent to a telnet client
+ &lname	.dsb MAXBUF
+ 	.text
+ 

@@ -37,7 +37,7 @@ serial line that carries SLIP packets.
   slipd started with `-i 192.168.109.64` gets no packets at all (the ARP requests are seen, nothing is answered; 2026-12-08).
 - **slipd starts at boot (2026-12-11).** init starts `c:slipd -i <LX_ETH_IP> a:eth0` after the shells (`os/arch/litex/lx_lsh.a65`, built in
   when the MAC is there; `LX_SLIPD=` leaves it to the user). It has no input; its output (upstream slipd always prints a line per TCP
-  segment sent) goes to video4 with Xosera, else to the null device. Do not start a second slipd by hand: eth0 is taken.
+  segment sent) goes to the null device (2026-12-17: on video4 it stopped TCP while xoboing owned the display, see below). Do not start a second slipd by hand: eth0 is taken.
   The null device needed a fix for that (upstream bug: `DC_GS` returned the stream number in A, the kernel took it for an error code;
   `>a:nuldev` never worked either). Fixed upstream by our PR fachat/GeckOS-V2#121 (merged 2026-12-11).
 - **The driver drops a packet that slipd does not take (2026-12-11).** A packet waiting for room in slipd's input stream is dropped
@@ -64,7 +64,7 @@ serial line that carries SLIP packets.
   in `telnet`); the line editor keeps its last character across reads, so the LF of CR LF does not end an empty line.
   Test: `RUN_NET_SIM=1 tests/test_netsim.py` waits for the login prompt over TCP. Debugging note: slipd prints a line per segment; if
   that goes to the serial console and nobody reads the crossover UART, slipd blocks on it and TCP times out (start it with output on
-  video4 or the null device, as init does).
+  the null device, as init does).
 - `make -C os ...` adds the device and the `slipd`/`slipmind` programs to the disk automatically when `csr.csv` has the MAC (`LX_ETH`).
 - Limits: IPv4 only, no fragments, no multicast, 1536 byte packets, one packet being assembled, an unresolved peer drops the first packets.
   Delivery of a long packet needs several timer ticks when the stream is smaller than the packet.
@@ -193,3 +193,8 @@ and restarts autonegotiation; a power cycle undoes it) there were no losses: pin
 At 1000 Mbit/s the same bitstream had worked the week before (warm reboots after a netboot), so the 1000 Mbit/s receive path
 (RGMII input timing of the i9 build) is marginal. Frames that vanish without a CRC or preamble error suggest the start of the
 frame is lost (RX_CTL/RXD sampling). Not fixed yet; until then use 100 Mbit/s on the i9.
+
+### slipd blocked while a program owns the display (2026-12-17, fixed)
+Telnet stopped while xoboing ran. slipd's output (a log line per TCP segment) went to video4. While a program owns Xosera
+(`a:display`), the console holds all screen output back, so slipd's output stream filled, slipd waited on its next log line and
+answered nothing until the program ended. init now gives slipd the null device as output on every build (`lx_lsh.a65`).
