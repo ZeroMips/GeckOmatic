@@ -39,6 +39,8 @@
  * Reception is interrupt driven; a byte the input stream cannot take yet stays in the receive FIFO (flow control towards the host, which waits for UART_RXEMPTY). Transmission is started from the timer tick (DC_TIMER) by enabling the tx event;
  * the tx interrupt fills the FIFO from the stream and disables the event again when the stream is empty, so there is
  * no interrupt storm while the line is idle. The baud rate is fixed by the gateware (no DC_SPD), no handshake.
+ * Output: a LF that does not follow a CR is sent as CR LF (text files have bare LFs; the Xosera console does the same), so the
+ * device is a console, not a binary line (SLIP over it would need this switched off).
  */
 
 #define	Anzdev	1
@@ -58,6 +60,8 @@ status    .dsb Anzdev
 instr     .dsb Anzdev
 outstr    .dsb Anzdev
 evmask    .byt 0
+txlast    .byt 0			; the last byte sent
+txlf      .byt 0			; <> 0, a LF is still to be sent after the CR put in front of it
 	.text
 
 prg1      ldx #0
@@ -134,13 +138,27 @@ rxdone	  lda evmask
 	  beq irqend			; tx event not enabled: nothing to send
 txloop	  lda UART_TXFULL
 	  bne irqend			; FIFO full: the tx event stays on and brings us back
-	  bit status
+	  lda txlf
+	  beq txget
+	  lda #0
+	  sta txlf
+	  lda #10
+	  bne txput
+txget	  bit status
 	  bvc txstop			; not transmitting
 	  ldx instr
 	  jsr GETC
 	  bcs txerr
-	  sta UART_RXTX			; byte 0 ...
+	  cmp #10			; a bare LF (text files) goes out as CR LF, as on the Xosera console. A CR LF stays as it is
+	  bne txput
+	  ldx txlast
+	  cpx #13
+	  beq txput
+	  sta txlf
+	  lda #13
+txput	  sta UART_RXTX			; byte 0 ...
 	  sta UART_RXTX+3		; ... and byte 3 commits the write
+	  sta txlast
 	  jmp txloop
 txerr	  cmp #E_EOF
 	  bne txstop			; stream empty (or another error): wait for the next timer tick

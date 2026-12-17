@@ -296,8 +296,23 @@ push	.(
 	beq system
 	rts
 system	pha
-	lda #<-1	; maps a page of the system environment over the task's map (ROM device code): memtask2 must reload
+	lda #<-1	; maps the system environment over the task's map (ROM device code): memtask2 must reload
 	sta mmuEnv
+	; GECKOS-V2 LOCAL FIX. Upstream maps only the page that holds the address (the device header).
+	; Device code is longer than that: with the header of video4 in page 9 the console code called
+	; a routine in page 8, which still held the task's map (the kernel page $0f), and the task ran
+	; into garbage and a BRK (found 2026-12-17, the trace of `ls a:`: jsr $8733 read phys $0f733).
+	; Map all ROM pages $8000-$BFFF (identity, as in the system map), then, as upstream, the page
+	; of the address (X returns its number, as before).
+	ldx #8
+rom	txa
+#ifdef ROMTEST
+	ora #$10
+#endif
+	sta MMU,x
+	inx
+	cpx #TE_MMU_LEN
+	bcc rom
 	tya
 	lsr
 	lsr
