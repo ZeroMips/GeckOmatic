@@ -71,6 +71,12 @@ def prepare_rtl(gateware_dir, vram_bits=15, src=XOSERA, dump_vram_cycles=None, d
         _patch(os.path.join(dst, "vram.sv"), [
             (r"^endmodule", f"integer dump_every = 0;\nalways @(posedge clk) begin\n    dump_every <= (dump_every == {dump_vram_every - 1}) ? 0 : dump_every + 1;\n    if (dump_every == {dump_vram_every - 1}) $writememh(\"vram_dump_live.mem\", memory);\nend\n\nendmodule"),
         ])
+    # A level interrupt output for the 6502's IRQ controller (its sources are levels, acknowledged at the peripheral): high while an enabled
+    # interrupt is pending (intr_status & intr_mask; the CPU clears it by writing the bits to XM_TIMER). bus_intr_o is only a one clock strobe.
+    _patch(os.path.join(dst, "xosera_main.sv"), [
+        (r"^(\s*output logic\s+bus_intr_o,.*)$", r"\1\n    output logic              bus_intr_level_o,     // (patched in) enabled interrupt pending"),
+        (r"^endmodule", "assign bus_intr_level_o = (intr_status & intr_mask) != 4'b0;\n\nendmodule"),
+    ])
     _patch(os.path.join(dst, "copper.sv"), [
         (r"logic \[C_PC:0\] coppermem_rd_addr_o", "logic [xv::COPP_W-1:0] coppermem_rd_addr_o"),
     ])

@@ -33,7 +33,7 @@ from litex.gen import *
 
 from litex_boards.platforms import lattice_versa_ecp5
 from crg import VersaCRG
-from geckos6502 import CSR_PAGES, add_6502_subsystem
+from geckos6502 import CSR_PAGES, add_6502_subsystem, add_xosera_irq
 from asm6502    import to_words
 
 from litex.build.generic_platform import Subsignal, Pins, IOStandard
@@ -191,6 +191,7 @@ class GeckOSSoC(SoCCore):
                 platform.add_extension(DVI_PMOD)
                 dvi = platform.request("dvi_pmod")
                 self.xosera = xosera = Xosera(platform, self.cpu_bridge, os.path.join(os.path.abspath(output_dir), "gateware"), cd_pix="init")
+                add_xosera_irq(self, xosera)                # vertical blank etc. as IRQ source 3 (gateware/geckos6502.py)
                 self.add_constant("XOSERA_BASE", 0xEFA0)   # 6502 address of the Xosera registers: GeckOS builds its console (os/Makefile LX_XOSERA)
                 self.sync.init += [
                     dvi.r.eq(xosera.red), dvi.g.eq(xosera.green), dvi.b.eq(xosera.blue),

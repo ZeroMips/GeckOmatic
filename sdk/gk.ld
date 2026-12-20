@@ -7,6 +7,7 @@
 __rc0 = 0x00;
 INCLUDE imag-regs.ld
 LIB6502 = 0;                       /* import: the library's jump table; calls are `jsr LIB6502+offset`, the loader fills in the real address (an undefined reference in o65) */
+OSA2KERNEL = 0;                    /* import: the kernel's jump table (`jsr OSA2KERNEL+offset`), also bound by the loader */
 STACK_SIZE = DEFINED(__gk_stack_size) ? __gk_stack_size : 1024;      /* soft stack of the C program, in the bss */
 
 MEMORY {

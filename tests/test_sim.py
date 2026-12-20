@@ -65,9 +65,10 @@ class TestSim(unittest.TestCase):
         self.assertNotIn("FAIL", out)
 
     def test_xosera(self):
-        # Xosera (RTL of third_party/xosera, patched copy) on the device port $EFA0: VRAM and colour memory through the host registers, the vblank flag
+        # Xosera (RTL of third_party/xosera, patched copy) on the device port $EFA0: VRAM and colour memory through the host registers, the vblank flag,
+        # the vblank interrupt as IRQ source 3 (level, acknowledge, real IRQs)
         out = run_sim("xoseratest", "XOSERA PASS", extra_args=("--with-xosera",))
-        for marker in ("T0 ok", "T1 ok", "T2 ok", "T3 ok", "XOSERA PASS"):
+        for marker in ("T0 ok", "T1 ok", "T2 ok", "T3 ok", "T4 level ok", "T4 ok", "XOSERA PASS"):
             self.assertIn(marker, out, out[-500:])
         self.assertNotIn("FAIL", out)
 

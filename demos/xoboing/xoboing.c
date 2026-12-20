@@ -147,8 +147,18 @@ static uint8_t in_vblank(void)
     return XM_HI(XM_XR_DATA) & 0x80;
 }
 
+#ifdef GECKOS
+static uint8_t frame_signals;                   /* a:display sends a signal per frame (gk_frame_start worked): sleep instead of polling */
+#endif
+
 static void wait_frames(uint8_t n)
 {
+#ifdef GECKOS
+    if (frame_signals) {
+        gk_wait_frames(n);                      /* the task sleeps: the CPU is free for the other tasks (slipd, the shells) */
+        return;
+    }
+#endif
     do {
         while (in_vblank()) ;
         while (!in_vblank()) ;
@@ -225,12 +235,14 @@ __attribute__((interrupt_norecurse)) void isr(void)
 
 #else
 /*
- * GeckOS program (Makefile target `gk`, tools/gkcc.py): `xoboing [frames] [-c] [-n]`
+ * GeckOS program (Makefile target `gk`, tools/gkcc.py): `xoboing [frames] [-c] [-n] [-p]`
  *   runs until a key is pressed on its standard input (or for `frames` steps of two frames); claims Xosera from the console
  *   through the device a:display (os/arch/litex/devices/disp_xosera.a65), saves the console's text pages (VRAM $0000-$3FFF,
  *   screen n at $n000, 80x30 words) before and puts them back afterwards, then tells the console so ("K").
  *   -c  prints checksums of the tile definitions and the bitmap as read back from VRAM (the simulation test)
  *   -n  does not save the text pages (the console clears its screens when the claim ends)
+ *   -p  waits for the frames by polling XR_SCANLINE (the CPU stays busy) instead of sleeping on the display's frame signals
+ *       (gk_wait_frames; the polling is also the fallback when a:display has no frame signals: gateware without XOSERA_IRQ)
  * ^C ends it too (lib6502 closes a:display, the console takes Xosera back and clears its screens).
  */
 #define TEXT_PAGES 4
@@ -300,7 +312,7 @@ static uint16_t parse_num(const char *t)
 int main(int argc, char **argv)
 {
     uint16_t frames = 0;
-    uint8_t sums = 0, save = 1;
+    uint8_t sums = 0, save = 1, poll = 0;
     int fd, i;
 
     for (i = 1; i < argc; i++) {
@@ -308,6 +320,8 @@ int main(int argc, char **argv)
             sums = 1;
         else if (argv[i][0] == '-' && argv[i][1] == 'n')
             save = 0;
+        else if (argv[i][0] == '-' && argv[i][1] == 'p')
+            poll = 1;
         else
             frames = parse_num(argv[i]);
     }
@@ -316,6 +330,7 @@ int main(int argc, char **argv)
         put_str("xoboing: a:display is busy or missing\r\n");
         return 1;
     }
+    frame_signals = !poll && gk_frame_start(fd) == 0;
     if (save)
         text_pages(0);
     setup();

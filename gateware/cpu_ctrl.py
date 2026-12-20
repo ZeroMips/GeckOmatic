@@ -108,3 +108,35 @@ class CPUControl(LiteXModule):
             self.cache_hits.status.eq(bridge.cache_hits),
             self.cache_misses.status.eq(bridge.cache_misses),
         ]
+
+    def add_wprot(self, bridge):
+        """Write protect for debugging (added last so that no existing CSR address moves): `wprot` (enable, block) makes the bridge drop CPU writes to one
+        physical BRAM block, e.g. $0F (the GeckOS kernel: nothing writes it after the boot). `wprot_count` counts the dropped writes, `wprot_first` holds
+        the first one (CPU address, data, block) until `wprot` is written again. Off after reset: the BIOS loads the kernel into that block."""
+        self.wprot = CSRStorage(fields=[
+            CSRField("enable", size=1, offset=0, description="1: drop CPU writes to physical block `block`."),
+            CSRField("block",  size=8, offset=8, description="The protected physical block (BRAM, below $10)."),
+        ])
+        self.wprot_count = CSRStatus(32, description="Writes dropped since `wprot` was last written.")
+        self.wprot_first = CSRStatus(fields=[
+            CSRField("adr",   size=16, offset=0,  description="CPU address of the first dropped write."),
+            CSRField("data",  size=8,  offset=16, description="Its data."),
+            CSRField("valid", size=1,  offset=24, description="A write was dropped."),
+        ])
+        count = Signal(32)
+        first = Signal(25)
+        self.sync += [
+            If(self.wprot.re,
+                count.eq(0),
+                first.eq(0),
+            ).Elif(bridge.wp_hit,
+                count.eq(count + 1),
+                If(~first[24], first.eq(Cat(bridge.wp_adr, bridge.wp_data, Constant(1, 1)))),
+            ),
+        ]
+        self.comb += [
+            bridge.wp_enable.eq(self.wprot.fields.enable),
+            bridge.wp_block.eq(self.wprot.fields.block),
+            self.wprot_count.status.eq(count),
+            self.wprot_first.status.eq(first),
+        ]

@@ -40,6 +40,12 @@ int gk_fcmd(char op, const char *names);             /* GK_FC_*: names is "name"
 void gk_exit(char code) __attribute__((noreturn));
 void gk_yield(void);
 void gk_trace(char c);                               /* debugging: a letter straight to the console UART, no operating system involved */
+int gk_frame_start(char fd);                         /* fd = the open a:display: count its frames (it sends SIG_USR1 at every vertical blank); 0 or an error */
+unsigned gk_frames(void);                            /* frames counted since gk_frame_start */
+void gk_wait_frames(unsigned char n);                /* sleeps (the task paused, no CPU time) until n more frames have begun */
+void gk_pause(void);                                 /* sleeps until any signal arrives */
+char gk_getpid(void);                                /* the program's task number (kernel GETPID) */
+int __gk_frame_sig(void);                            /* installs the SIG_USR1 counter behind gk_frame_start; 0 or an error */
 
 int __gk_fread(char fd, struct gk_iov *iov);
 int __gk_fwrite(char fd, struct gk_iov *iov);

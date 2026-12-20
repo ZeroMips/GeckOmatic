@@ -28,7 +28,7 @@ IGNORED = {R_MOS_NONE, R_MOS_IMM8, R_MOS_PCREL_8}
 T_WORD, T_HIGH, T_LOW = 0x80, 0x40, 0x20
 SEG_UNDEF, SEG_ABS, SEG_TEXT, SEG_DATA, SEG_BSS, SEG_ZERO = 0, 1, 2, 3, 4, 5
 
-IMPORTS = ("LIB6502",)          # symbols of the linker script that stand for the library (undefined references)
+IMPORTS = ("LIB6502", "OSA2KERNEL")   # symbols of the linker script that stand for the library and the kernel (undefined references, lib6502's loader binds both)
 
 
 class ConvertError(Exception):

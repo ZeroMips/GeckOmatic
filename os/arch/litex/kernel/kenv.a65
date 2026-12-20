@@ -526,7 +526,7 @@ found	stx gdiv3	; new env number
 	; first clean table
 	; x has index in envTab (from above)
 	;
-	lda #$0f		; kernel ROM page, read-only
+	lda #LX_SCRATCH_BLOCK	; GECKOS-V2 LOCAL: upstream $0f (a ROM on the CS/A65, the kernel's BRAM block here): pages the task does not own
 	ldy #TE_MMU_LEN
 l0a	sta envTab + TE_MMU,x
 	inx
@@ -693,7 +693,7 @@ less
 	tay
 	lda envTab + TE_MMU,y
 	tax
-	lda #$0f
+	lda #LX_SCRATCH_BLOCK	; GECKOS-V2 LOCAL: upstream $0f
 	sta envTab + TE_MMU,y
 	jsr fremem
 	inc gdiv

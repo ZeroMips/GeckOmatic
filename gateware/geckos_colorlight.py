@@ -43,7 +43,7 @@ from litedram.phy import GENSDRPHY
 from litespi.modules import W25Q64, W25Q32JV
 from litespi.opcodes import SpiNorFlashOpCodes as Codes
 
-from geckos6502 import CSR_PAGES, add_6502_subsystem
+from geckos6502 import CSR_PAGES, add_6502_subsystem, add_xosera_irq
 from asm6502 import to_words
 
 # 12-bit DVI Pmod (1BitSquared, TFP410) on the extension board's Pmod ports D and E. Module J2 (R3 R1 G3 G1 / R2 R0 G2 G0) on port D, module J1 (B3 CLK B0 HS / B2 B1 DE VS)
@@ -281,6 +281,7 @@ class GeckOSColorlightSoC(SoCCore):
                 platform.add_extension(DVI_PMOD)
                 dvi = platform.request("dvi_pmod")
                 self.xosera = xosera = Xosera(platform, self.cpu_bridge, os.path.join(os.path.abspath(output_dir), "gateware"), cd_pix="init")
+                add_xosera_irq(self, xosera)                # vertical blank etc. as IRQ source 3 (gateware/geckos6502.py)
                 self.add_constant("XOSERA_BASE", 0xEFA0)   # 6502 address of the Xosera registers: GeckOS builds its console (os/Makefile LX_XOSERA)
                 self.sync.init += [
                     dvi.r.eq(xosera.red), dvi.g.eq(xosera.green), dvi.b.eq(xosera.blue),

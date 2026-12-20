@@ -420,7 +420,13 @@ class Target:
             return self.trace_fetch()
         return None
 
-    def trace_arm(self, adr=0, adr_mask=0, data=0, data_mask=0, we=None, irq=None, post=0, halt=False):
+    def trace_arm(self, adr=0, adr_mask=0, data=0, data_mask=0, we=None, irq=None, post=0, halt=False, phys=0, phys_mask=0):
+        """`phys`/`phys_mask`: compare the physical address too (gateware with `bustrace_phys_mask`; mask 0 = off)."""
+        if hasattr(self.regs, "bustrace_phys_mask"):
+            self.regs.bustrace_phys_mask.write(phys_mask)
+            self.regs.bustrace_phys_value.write(phys)
+        elif phys_mask:
+            raise TargetError("this gateware has no physical address trigger (bustrace_phys_mask)")
         flags_mask = flags_value = 0
         if we is not None:
             flags_mask |= 1; flags_value |= 1 if we else 0

@@ -32,7 +32,7 @@ from litex.soc.integration.soc_core import SoCCore
 from litex.soc.integration.builder  import Builder
 
 from asm6502    import to_words
-from geckos6502 import add_6502_subsystem, CSR_PAGES
+from geckos6502 import add_6502_subsystem, CSR_PAGES, add_xosera_irq
 
 _io = [
     ("sys_clk", 0, Pins(1)),
@@ -139,6 +139,7 @@ class SimGeckOS(SoCCore):
             # Xosera video (RTL of third_party/xosera, patched copy in <output dir>/gateware): host bus on the bridge's device port $EFA0-$EFBF.
             from xosera import Xosera
             self.xosera = Xosera(platform, self.cpu_bridge, os.path.join(os.path.abspath(output_dir), "gateware"), dump_vram_cycles=dump_vram, dump_vram_every=dump_vram_every)
+            add_xosera_irq(self, self.xosera)
             self.add_constant("XOSERA_BASE", 0xEFA0)   # 6502 address of the Xosera registers: GeckOS builds its console (os/Makefile LX_XOSERA)
             if dump_frames:
                 # $display of the pixel stream of the frames [first, first + count) (frame = vsync rising edges since reset): "FRAME n" at the start of

@@ -65,6 +65,13 @@
 #ifndef LX_RAM2_BLOCKS
 #define	LX_RAM2_BLOCKS	0
 #endif
+/*
+ * The scratch block (os/Makefile): what the pages of a task's map point to that the task does not own. Upstream (CS/A65) used $0f, a ROM
+ * there; here block $0f is the kernel in BRAM, and a stray write beyond a task's memory overwrote it.
+ */
+#ifndef LX_SCRATCH_BLOCK
+#define	LX_SCRATCH_BLOCK	$0f
+#endif
 #if LX_RAM2_BLOCKS && LX_RAM2_FIRST < LX_DISK_BLOCK
 #error the second main RAM range overlaps the disk image
 #endif

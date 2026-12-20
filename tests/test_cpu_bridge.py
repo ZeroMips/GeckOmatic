@@ -246,6 +246,40 @@ class TestBramFastPath(unittest.TestCase):
         bram, mem, log = self.make(test)
         self.assertEqual(log, [])                                  # nothing went over the SoC bus
 
+    def test_write_protect_drops_writes_to_the_block(self):
+        # the kernel block $0F is protected: a write through the identity map ($F123) and one through another CPU page mapped to $0F ($3123)
+        # are dropped and reported; reads and writes to other blocks are not affected
+        hits = []
+        def test(dut, bram, mem, log):
+            yield dut.wp_block.eq(0x0F)
+            yield from cycle(dut, 0xF123, 1, 0x11)                    # protect off: written
+            yield dut.wp_enable.eq(1)
+            yield from cycle(dut, 0xF124, 1, 0x22)                    # dropped
+            yield from cycle(dut, 0xEFF3, 1, 0x0F)                    # MMU[3] = $0F
+            yield from cycle(dut, 0x3125, 1, 0x33)                    # dropped (same block, other CPU page)
+            yield from cycle(dut, 0x0126, 1, 0x44)                    # block 0: written
+            self.assertEqual((yield from cycle(dut, 0xF123)), 0x11)
+            self.assertEqual((yield from cycle(dut, 0x3124)), 0xA5)  # the protected bytes kept their contents
+            self.assertEqual((yield from cycle(dut, 0x3125)), 0xA5)
+            self.assertEqual((yield from cycle(dut, 0x0126)), 0x44)
+        @passive
+        def watch(dut):
+            while True:
+                if (yield dut.wp_hit):
+                    hits.append(((yield dut.wp_adr), (yield dut.wp_data)))
+                yield
+        bram = Memory(32, 1 << 14, init=[0xA5A5A5A5] * (1 << 14))
+        port = bram.get_port(write_capable=True, we_granularity=8)
+        dut = CPUBridge(csr_base=CSR_BASE, bram_base=BRAM_BASE, ram_base=RAM_BASE, flash_base=FLASH_BASE, bram_port=port)
+        dut.specials += bram
+        mem, log = {}, []
+        def local_model():
+            while True:
+                yield dut.local_dout.eq(0)
+                yield
+        run_simulation(dut, [test(dut, bram, mem, log), wb_slave(dut, mem, log), passive(local_model)(), watch(dut)])
+        self.assertEqual(hits, [(0xF124, 0x22), (0x3125, 0x33)])
+
     def test_write_takes_one_clock_read_takes_two(self):
         def test(dut, bram, mem, log):
             _, nw = yield from cycle_timed(dut, 0x0200, 1, 0x5A)

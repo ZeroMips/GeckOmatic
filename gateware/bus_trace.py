@@ -66,6 +66,10 @@ class BusTrace(LiteXModule):
             CSRField("free_run", size=1, offset=1, description="Ignore the trigger: while armed the ring keeps the newest cycles; `stop` freezes it "
                                                               "(\"what was the CPU just doing?\")."),
         ])
+        # (added last so that no existing CSR address moves) physical address compare: 0 = mask off, e.g. mask $FF000 / value $0F000 with the `we` flag:
+        # the first write into physical block $0F, whatever CPU page maps it.
+        self.phys_mask  = CSRStorage(20, description="Trigger: physical address bits to compare.")
+        self.phys_value = CSRStorage(20)
         self.halt_req   = Signal()      # to cpu_ctrl.external_halt
 
         # Memory: 3 words per record, depth rounded up to a power of two for the bus.
@@ -110,7 +114,8 @@ class BusTrace(LiteXModule):
         self.comb += match.eq(~self.control.fields.free_run &
             (((self.adr   ^ self.adr_value.storage)   & self.adr_mask.storage)   == 0) &
             (((self.data  ^ self.data_value.storage)  & self.data_mask.storage)  == 0) &
-            (((flags      ^ self.flags_value.storage) & self.flags_mask.storage) == 0)
+            (((flags      ^ self.flags_value.storage) & self.flags_mask.storage) == 0) &
+            (((self.phys  ^ self.phys_value.storage)  & self.phys_mask.storage)  == 0)
         )
 
         self.comb += self.halt_req.eq(self.control.fields.halt_on_done & (state == S_DONE))
@@ -151,6 +156,15 @@ class BusTrace(LiteXModule):
                 If(recording,
                     If(busy,
                         lost.eq(lost + 1),
+                        If((state == S_ARMED) & match,      # the record is lost, the trigger still fires (a breakpoint must not slip through)
+                            trig_ptr.eq(wr_ptr),
+                            If(self.post_count.storage == 0,
+                                state.eq(S_DONE),
+                            ).Else(
+                                post_left.eq(self.post_count.storage),
+                                state.eq(S_POST),
+                            ),
+                        ),
                     ).Else(
                         rec[0].eq(ts),
                         rec[1].eq(Cat(self.adr, self.data, flags, Constant(0, 2))),

@@ -58,6 +58,13 @@ class CPUBridge(LiteXModule):
         self.cache_enable = Signal(reset=1)
         self.cache_hits   = Signal(32)
         self.cache_misses = Signal(32)
+        # Write protect (debugging, cpu_ctrl.add_wprot): while `wp_enable` a CPU write to physical block `wp_block` (BRAM only) is dropped; `wp_hit` is a
+        # strobe for each dropped write, `wp_adr` / `wp_data` / `wp_blk` describe it (valid with the strobe).
+        self.wp_enable = Signal()
+        self.wp_block  = Signal(8)
+        self.wp_hit    = Signal()
+        self.wp_adr    = Signal(16)
+        self.wp_data   = Signal(8)
 
         # Local registers ($EF80-$EFEF): zero-wait byte port.
         self.local_stb  = Signal()
@@ -141,6 +148,7 @@ class CPUBridge(LiteXModule):
         # Physical address to bus address.
         phys    = mmu.phys_adr
         blk     = phys[12:20]
+        self.comb += [self.wp_adr.eq(self.adr), self.wp_data.eq(self.dout)]
         byte_off = Signal(32)
         base     = Signal(32)
         chain = If(blk < 0x10,
@@ -250,7 +258,11 @@ class CPUBridge(LiteXModule):
                 *([If(bram_hit,
                     bram_port.adr.eq(phys[2:2 + bram_adr_bits]),
                     If(self.we,
-                        bram_port.we.eq(1 << fast_lane),
+                        If(self.wp_enable & (blk == self.wp_block),
+                            self.wp_hit.eq(1),
+                        ).Else(
+                            bram_port.we.eq(1 << fast_lane),
+                        ),
                         self.done.eq(1),
                         self.chain.eq(1),
                         NextState("RELEASE")

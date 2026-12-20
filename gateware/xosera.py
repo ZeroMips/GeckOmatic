@@ -10,7 +10,7 @@
 # gateware directory of the build.
 
 from migen import *
-from migen.genlib.cdc import PulseSynchronizer
+from migen.genlib.cdc import PulseSynchronizer, MultiReg
 
 from litex.gen import *
 
@@ -28,6 +28,8 @@ class Xosera(LiteXModule):
         self.de    = Signal()
         # Interrupt strobe from Xosera, one sys clock wide.
         self.intr  = Signal()
+        # Interrupt level (sys domain): an enabled Xosera interrupt is pending (XM_SYS_CTRL mask, cleared by a write to XM_TIMER); an IRQ source of the 6502.
+        self.irq   = Signal()
 
         # # #
 
@@ -58,6 +60,7 @@ class Xosera(LiteXModule):
         ]
 
         intr_pix = Signal()
+        irq_pix  = Signal()
         self.specials += Instance("xosera_main",
             i_bus_cs_n_i     = host.bus_cs_n,
             i_bus_rd_nwr_i   = host.bus_rd_nwr,
@@ -66,6 +69,7 @@ class Xosera(LiteXModule):
             i_bus_data_i     = host.bus_data_i,
             o_bus_data_o     = host.bus_data_o,
             o_bus_intr_o     = intr_pix,
+            o_bus_intr_level_o = irq_pix,
             o_red_o          = self.red,
             o_green_o        = self.green,
             o_blue_o         = self.blue,
@@ -80,6 +84,7 @@ class Xosera(LiteXModule):
             i_clk            = ClockSignal(cd_pix),
         )
 
+        self.specials += MultiReg(irq_pix, self.irq, "sys")
         self.submodules.intr_sync = ps = PulseSynchronizer(cd_pix, "sys")
         self.comb += [
             ps.i.eq(intr_pix),

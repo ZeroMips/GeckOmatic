@@ -52,6 +52,18 @@ BUS_TRACE_ORIGIN = 0x00010000
 BRAM_ORIGIN = 0x01000000
 BRAM_SIZE   = 0x10000
 
+# IRQ source numbers (bits of irq_ctrl pending/mask): 0 uart, 1 timer0, 2 the LiteEth MAC (if any), 3 Xosera (if any).
+XOSERA_IRQ = 3
+
+def add_irq_source(soc, n, signal):
+    """Connects a level `signal` to IRQ source `n` of the 6502's IRQ controller."""
+    soc.comb += soc.irq_ctrl.sources[n].eq(signal)
+
+def add_xosera_irq(soc, xosera):
+    """Xosera's interrupt level as IRQ source XOSERA_IRQ, published as the constant XOSERA_IRQ (GeckOS's a:display, devices/disp_xosera.a65)."""
+    add_irq_source(soc, XOSERA_IRQ, xosera.irq)
+    soc.add_constant("XOSERA_IRQ", XOSERA_IRQ)
+
 def add_6502_subsystem(soc, bram_contents=None, bram_size=BRAM_SIZE, bram_origin=BRAM_ORIGIN, irq_sources=(), autorun=False, bus_trace_depth=1024, board=None, with_dev=False, bootrom=None,
                        sdram_cache_words=0, sdram_cache_end=0xEB):
     """Adds the 6502 subsystem to `soc` (needs regions: csr, main_ram, spiflash)."""
@@ -91,13 +103,14 @@ def add_6502_subsystem(soc, bram_contents=None, bram_size=BRAM_SIZE, bram_origin
     soc.irq_ctrl = IRQController(n_sources=8)
     soc.cpu_ctrl = CPUControl(reset_hold=0 if autorun else 1)
     soc.comb += bridge.rom_enable.eq(soc.cpu_ctrl.bootrom.storage)
-    if len(irq_sources):
-        soc.comb += soc.irq_ctrl.sources.eq(Cat(*irq_sources))
+    for n, src in enumerate(irq_sources):                  # bit by bit, so that add_irq_source can add one later
+        soc.comb += soc.irq_ctrl.sources[n].eq(src)
 
     soc.core6502 = Soft6502(soc.platform, bridge, soc.cpu_ctrl, irq=soc.irq_ctrl.irq)
     soc.cpu_ctrl.mirror_mmu(bridge.mmu.regs)
     if sdram_cache_words:
         soc.cpu_ctrl.add_cache(bridge)
+    soc.cpu_ctrl.add_wprot(bridge)
 
     # Logic analyzer for the 6502 bus: one record per bus cycle (see gateware/bus_trace.py, tools/busscope.py).
     if bus_trace_depth:

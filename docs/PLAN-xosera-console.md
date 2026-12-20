@@ -138,6 +138,13 @@ D+/D- lines, MuseLab-style, `U1N/U1P` and `U2N/U2P`). The serial console stays a
     (verified).
   - **2026-12-09:** the board did not start after power-up: the SoC held the 6502 in reset (no `autorun`). Fixed (boot ROM => runs after power-up),
     bitstream `build/i9auto_s4` (sys 55.8 MHz) written to the flash and verified; after its reload from the flash the BIOS came up by itself and booted GeckOS.
+- **2026-12-20, frame signals instead of polling (simulation and i9).**
+  - **Gateware:** Xosera's interrupt as a level (`xosera_rtl.py` patches in `bus_intr_level_o` = `intr_status & intr_mask`; `bus_intr_o` is a one clock strobe) on IRQ source 3 (`XOSERA_IRQ`, `geckos6502.add_xosera_irq`, constant in `csr.csv`). Enable: bit 3 in the high byte of `XM_SYS_CTRL` (`$EFB0`); acknowledge: write `$08` to the low byte of `XM_TIMER` (`$EFB3`). `firmware/xoseratest.py` T4 checks the level, the acknowledge and three real IRQs.
+  - **`a:display`:** the program writes `"S"` and its task number (the device is opened through fsdev, so `GETPID` in the device would give fsdev); the device enables the vertical blank interrupt and its IRQ routine sends SIG_USR1 (`SENDSIG`) to that task at every frame. The routine only touches the IRQ controller and `XM_TIMER`, not Xosera's address registers the program may be using. EOF disables the interrupt again.
+  - **SDK:** `gk_frame_start(fd)`, `gk_frames`, `gk_wait_frames(n)`, `gk_pause`, `gk_getpid` (docs/GECKOS-SDK.md); `examples/frames.c`.
+  - **Xoboing:** waits for the next frame with `gk_wait_frames(1)`; `-p` keeps the old polling of `XR_SCANLINE`. On the i9: 59.3 frames/s, 0 % ping loss and a telnet session that works while it runs; with `-p` 40 % of the pings are lost.
+  - **Kernel bug found on the way:** the signals swapped X and Y of a thread that an interrupt had preempted, and xoboing wrote into the kernel (docs/GECKOS-MEMORY.md; fixed in the port's `kernel/tasks.a65`, upstream PR fachat/GeckOS-V2#123). Found with the new write trap (`cpu_ctrl_wprot`) and the bus trace's physical address trigger.
+  - Bitstream `build/i9wp_s8` (IRQ + trap, timing met) tested from FPGA RAM; not in the flash yet.
 - **Next:** keyboard events in the
   simulation; mouse on port 2; Versa; BIOS console; US layout option. The bitstream is not in the SPI flash yet (its bitstream area is block protected:
   `openFPGALoader -f --unprotect-flash`, then `tools/spiflash.py protect` again).

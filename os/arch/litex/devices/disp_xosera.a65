@@ -26,13 +26,26 @@
 /*
  *   fd = open("a:display", write)      the claim: the console stops touching Xosera (output to video1..video4 waits, keys still
  *                                      go to the visible screen's reader); a second claim gets E_DON
+ *   write "S", task                    send SIG_USR1 to that task at every vertical blank (sdk gk_frame_start; needs XOSERA_IRQ)
  *   write "K"                          the program has put the console's text pages back (VRAM $0000-$3FFF: screen n at
  *                                      $n000, 80x30 words); otherwise they are cleared when the claim ends
  *   close(fd)                          the claim ends (also when the program ends or is killed: lib6502 closes its files):
  *                                      text mode, colours and the visible screen are set again; output resumes
  *
  * The device is polled from the timer tick (50 Hz). It cannot be read.
+ *
+ * Frames: while a program has the display, the device sends it SIG_USR1 at every vertical blank (Xosera's interrupt 3, IRQ source
+ * XOSERA_IRQ of the gateware: gateware/geckos6502.py), so the program can sleep until the next frame instead of polling XR_SCANLINE
+ * (sdk: gk_frame_start, gk_wait_frames). The interrupt handler only reads the IRQ controller and writes XM_TIMER (the acknowledge): it
+ * leaves Xosera's address registers alone, which the program may be using. Without XOSERA_IRQ in csr.csv there are no frame signals.
  */
+
+#ifdef XOSERA_IRQ
+XD_SYS_CTRL_HI	=XOSERA_BASE+16		/* XM_SYS_CTRL high byte: interrupt mask in bits 3-0 (bit 7 would reconfigure the FPGA) */
+XD_TIMER_LO	=XOSERA_BASE+19		/* XM_TIMER low byte: a write clears the interrupts of its bits 3-0 */
+XD_VBLANK	=%00001000		/* Xosera interrupt 3: vertical blank */
+XD_IRQBIT	=1<<XOSERA_IRQ
+#endif
 
 	.(
 	.word devend6
@@ -43,10 +56,21 @@
 &xd_status .byt 0		; DC_SW_TX ($40): a program has the display (con_xosera.a65 tests it with bit/bvs)
 xd_instr .byt 0
 xd_keep	.byt 0			; "K" was written
+xd_owner .byt 0			; task that has the display (gets the frame signals)
+xd_p	.byt 0			; status register saved by irqmask
+xd_sstate .byt 0		; <> 0: an "S" came, the next byte is the task for the frame signals
 	.text
 
 prg6	cmp #DC_TIMER
-	beq devtimer
+	bne p6t
+	jmp devtimer
+p6t
+#ifdef XOSERA_IRQ
+	cmp #DC_IRQ
+	bne p6a
+	jmp devirq
+p6a
+#endif
 	cmp #DC_GS
 	beq gs
 	cmp #DC_TX_ON
@@ -76,6 +100,12 @@ on	bit xd_status
 	lda #0
 	sta xd_keep
 	jsr xc_claim
+#ifdef XOSERA_IRQ
+	lda #$ff		; no frame signals until the program asks ("S" and its task)
+	sta xd_owner
+	lda #0
+	sta xd_sstate
+#endif
 	lda #DC_SW_TX
 	sta xd_status
 	bne ok
@@ -87,23 +117,82 @@ txoff	bit xd_status		; the claim ends
 	jsr STRCMD
 	lda #0
 	sta xd_status
+#ifdef XOSERA_IRQ
+	sta XD_SYS_CTRL_HI	; interrupts off
+	jsr irqmask
+	and #255-XD_IRQBIT
+	jsr setmask
+	lda #XD_VBLANK
+	sta XD_TIMER_LO
+#endif
 	lda xd_keep
 	jsr xc_release
 	jmp ok
 
+
 devtimer .(
 	bit xd_status		; claimed?
-	bvc ok
+	bvs next
+	jmp ok
 next	ldx xd_instr
 	jsr GETC
 	bcs gerr
+#ifdef XOSERA_IRQ
+	ldx xd_sstate
+	beq nos
+	jsr frameson		; the byte after "S": the program's task
+	jmp next
+nos	cmp #"S"
+	bne nok
+	sta xd_sstate
+	bne next
+nok
+#endif
 	cmp #"K"
 	bne next
 	sta xd_keep
 	bne next
 gerr	cmp #E_EOF
-	beq txoff		; the program has closed the stream
-	bne ok
+	bne gok
+	jmp txoff		; the program has closed the stream
+gok	jmp ok
 	.)
+
+#ifdef XOSERA_IRQ
+frameson sta xd_owner		; A = the task that gets SIG_USR1 at every vertical blank (the device is opened through fsdev, so
+	lda #0			; GETPID here would name fsdev: the program sends its own task, sdk gk_frame_start)
+	sta xd_sstate
+	lda #XD_VBLANK
+	sta XD_TIMER_LO		; no old interrupt
+	sta XD_SYS_CTRL_HI	; vertical blank interrupt on
+	jsr irqmask
+	ora #XD_IRQBIT
+	jmp setmask
+
+irqmask	php			; A = IRQ_CTRL_MASK, interrupts off until setmask
+	pla
+	sei
+	sta xd_p
+	lda IRQ_CTRL_MASK
+	rts
+setmask	sta IRQ_CTRL_MASK	; byte 0, byte 3 commits
+	sta IRQ_CTRL_MASK+3
+	lda xd_p
+	pha
+	plp
+	rts
+
+devirq	lda IRQ_CTRL_PENDING
+	and #XD_IRQBIT
+	beq irqend		; not ours
+	lda #XD_VBLANK
+	sta XD_TIMER_LO		; acknowledge: the level goes away
+	ldx xd_owner
+	bmi irqend		; nobody asked for frames (cannot happen: the interrupt is off then)
+	lda #SIG_USR1
+	sec
+	jsr SENDSIG		; may be called from an interrupt routine (kernel/tasks.a65)
+irqend	jmp ok
+#endif
 
 devend6   .)

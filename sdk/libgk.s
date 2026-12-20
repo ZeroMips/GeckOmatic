@@ -121,3 +121,63 @@ gk_trace:
         bne     0b
         sta     $e800
         rts
+
+; Frames of the display. A program that has opened a:display gets SIG_USR1 from the device at every vertical blank
+; (os/arch/litex/devices/disp_xosera.a65). lib6502's signal dispatcher (rxsig) calls the handler installed with `signal` (lib6502 +$6f)
+; with jsr, in the task: it only counts (a C function would overwrite the program's imaginary registers).
+
+; Own section: the linker drops it from programs that do not use it (they keep LIB6502 as their only import; gk_pause adds OSA2KERNEL).
+        .section .text.gk_frames,"ax",@progbits
+
+; int __gk_frame_sig(void)                installs the counting handler for SIG_USR1, the count starts at 0; 0 or an error (gk_frame_start in libgk.c)
+        .global __gk_frame_sig
+__gk_frame_sig:
+        lda     #0
+        sta     __gk_frames
+        sta     __gk_frames+1
+        ldx     #1                      ; SIG_USR1
+        lda     #mos16lo(frame_sig)
+        ldy     #mos16hi(frame_sig)
+        jsr     LIB6502+$6f
+        bcs     0f
+        lda     #0
+        tax
+        rts
+0:      ldx     #$ff
+        rts
+
+frame_sig:
+        inc     __gk_frames
+        bne     0f
+        inc     __gk_frames+1
+0:      rts
+
+; unsigned gk_frames(void)                the frames counted so far (read again if the handler counted in between)
+        .global gk_frames
+gk_frames:
+0:      ldx     __gk_frames+1
+        lda     __gk_frames
+        cpx     __gk_frames+1
+        bne     0b
+        rts
+
+; char gk_getpid(void)                   the program's task (kernel GETPID: X = task)
+        .global gk_getpid
+gk_getpid:
+        jsr     OSA2KERNEL+$5a
+        txa
+        ldx     #0
+        rts
+
+; void gk_pause(void)                     sleeps until a signal arrives (kernel JOBCMD JC_PAUSE: the task is paused, the scheduler skips it)
+        .global gk_pause
+gk_pause:
+        lda     #5                      ; JC_PAUSE
+        jsr     OSA2KERNEL+$6c
+        rts
+
+        .section .bss.__gk_frames,"aw",@nobits
+__gk_frames:
+        .zero   2
+
+        .text

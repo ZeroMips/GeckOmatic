@@ -102,6 +102,34 @@ class TestBusTrace(unittest.TestCase):
             self.assertEqual(recs[1]["data"], 0x11)
         self.run_test(16, gen)
 
+    def test_physical_address_trigger(self):
+        # the first write into physical block $0F, whatever the CPU address: reads of it and writes elsewhere do not fire
+        def gen(h, dut):
+            yield from h.write("phys_mask", 0xFF000)
+            yield from h.write("phys_value", 0x0F000)
+            yield from h.write("flags_mask", 1 << F_WE)
+            yield from h.write("flags_value", 1 << F_WE)
+            yield from h.write("arm")
+            yield from cycle(dut, 0xF09C, 0x20, phys=0x0F09C)          # read of the block
+            yield from cycle(dut, 0x309C, 0x11, we=1, phys=0x1E09C)    # write elsewhere
+            self.assertEqual((yield from h.read("status")) & 3, S_ARMED)
+            yield from cycle(dut, 0x709C, 0x11, we=1, phys=0x0F09C)    # write into the block through page 7
+            self.assertEqual((yield from h.read("status")) & 3, S_DONE)
+            self.assertEqual((yield from h.read("trig_ptr")), 2)
+        self.run_test(16, gen)
+
+    def test_trigger_fires_while_a_record_is_being_written(self):
+        # back to back cycles (1 clock apart, as with the BRAM fast path) lose records, but a matching one still stops the trace
+        def gen(h, dut):
+            yield from h.write("adr_mask", 0xFFFF)
+            yield from h.write("adr_value", 0x1234)
+            yield from h.write("arm")
+            yield from cycle(dut, 0x1000, 0, gap=1)
+            yield from cycle(dut, 0x1234, 0, gap=8)                    # arrives while the first record is still being written
+            self.assertEqual((yield from h.read("status")) & 3, S_DONE)
+            self.assertEqual((yield from h.read("lost")), 1)
+        self.run_test(16, gen)
+
     def test_ring_keeps_newest(self):
         def gen(h, dut):
             yield from h.write("post_count", 0)

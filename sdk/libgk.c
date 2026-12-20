@@ -29,6 +29,26 @@ void __gk_crt(const char *a) {
     gk_exit(r);
 }
 
+/* The display device is opened through fsdev, so it cannot see who opened it: the program sends "S" and its task, the device
+ * then sends SIG_USR1 to that task at every vertical blank (os/arch/litex/devices/disp_xosera.a65). The device reads its stream from
+ * the timer tick: the first signal comes within a tick (20 ms). */
+int gk_frame_start(char fd) {
+    int r = __gk_frame_sig();
+    if (r < 0)
+        return r;
+    if ((r = gk_putc(fd, 'S')) < 0 || (r = gk_putc(fd, gk_getpid())) < 0)
+        return r;
+    return 0;
+}
+
+/* A frame that begins between the test and gk_pause() does not wake the task (the kernel only wakes a task that is already paused):
+ * it then sleeps one frame longer, the next vertical blank wakes it. */
+void gk_wait_frames(unsigned char n) {
+    unsigned end = gk_frames() + n;
+    while ((int)(gk_frames() - end) < 0)
+        gk_pause();
+}
+
 int gk_read(int fd, void *buf, unsigned len) {
     struct gk_iov v = {buf, len};
     int r = __gk_fread(fd, &v);

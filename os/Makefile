@@ -41,7 +41,10 @@ LX_RAM2_FIRST      ?= $(shell echo $$(( $(LX_DISK_BLOCK) + $(LX_DISK_BLOCKS) )))
 LX_FLOPPY ?= $(shell grep -q '^csr_register,floppy_read,' $(CSR_CSV) && echo 1)
 LX_FLOPPY_BLOCK    ?= 235	# $EB: three blocks (the track cache, 18 sectors)
 LX_RAM2_END        ?= $(if $(LX_FLOPPY),$(LX_FLOPPY_BLOCK),238)	# $EE, or the floppy's block
-LX_RAM2_BLOCKS     ?= $(if $(and $(filter lsh,$(LX_SHELL)),$(filter-out 0,$(LX_MAIN_RAM_BLOCKS))),$(shell echo $$(( $(LX_RAM2_END) - $(LX_RAM2_FIRST) ))),0)
+LX_RAM2_BLOCKS     ?= $(if $(and $(filter lsh,$(LX_SHELL)),$(filter-out 0,$(LX_MAIN_RAM_BLOCKS))),$(shell echo $$(( $(LX_RAM2_END) - $(LX_RAM2_FIRST) - 1 ))),0)
+# The scratch block: the pages of a task's map that it does not own point there (kenv.a65 kgetenv, sbrk), so a write beyond a task's memory
+# lands in it instead of in the kernel (block $0f, the default without the second RAM range). The block right below LX_RAM2_END, not managed.
+LX_SCRATCH_BLOCK   ?= $(if $(filter-out 0,$(LX_RAM2_BLOCKS)),$(shell echo $$(( $(LX_RAM2_END) - 1 ))),15)
 # What runs on the console (device 0): lsh (shell, loaded from the disk) or mon (ROM-resident monitor, no disk needed)
 LX_SHELL           ?= lsh
 
@@ -79,7 +82,7 @@ endif
 ifneq ($(LX_FLOPPY),)
 XAFLAGS += -DLX_FLOPPY -DLX_FLOPPY_BLOCK=$(LX_FLOPPY_BLOCK)
 endif
-XA   = xa -k -XMASM -DLX_TIMER_RELOAD=$(LX_TIMER_RELOAD) -DLX_MAIN_RAM_BLOCKS=$(LX_MAIN_RAM_BLOCKS) -DLX_DISK_BLOCK=$(LX_DISK_BLOCK) -DLX_RAM2_FIRST=$(LX_RAM2_FIRST) -DLX_RAM2_BLOCKS=$(LX_RAM2_BLOCKS) $(XAFLAGS)
+XA   = xa -k -XMASM -DLX_TIMER_RELOAD=$(LX_TIMER_RELOAD) -DLX_MAIN_RAM_BLOCKS=$(LX_MAIN_RAM_BLOCKS) -DLX_DISK_BLOCK=$(LX_DISK_BLOCK) -DLX_RAM2_FIRST=$(LX_RAM2_FIRST) -DLX_RAM2_BLOCKS=$(LX_RAM2_BLOCKS) -DLX_SCRATCH_BLOCK=$(LX_SCRATCH_BLOCK) $(XAFLAGS)
 FILE = file65
 RELOC = reloc65
 
