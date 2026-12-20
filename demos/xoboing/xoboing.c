@@ -338,7 +338,10 @@ int main(int argc, char **argv)
         step();
         if (frames && !--frames)
             break;
-        if (gk_getc_nb(GK_STDIN) >= 0)
+        int key = gk_getc_nb(GK_STDIN);
+        /* NUL and LF are not keys: a telnet client sends Enter as CR NUL or CR LF, and the second byte of the command line's
+         * Enter arrives after the shell started us (from telnet xoboing ended at once) */
+        if (key >= 0 && key != 0 && key != '\n')
             break;
     }
     xr_set(XR_COPP_CTRL, 0);                            /* the copper off, its last blit done */

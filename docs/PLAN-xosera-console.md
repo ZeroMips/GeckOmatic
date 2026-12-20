@@ -144,6 +144,16 @@ D+/D- lines, MuseLab-style, `U1N/U1P` and `U2N/U2P`). The serial console stays a
   - **SDK:** `gk_frame_start(fd)`, `gk_frames`, `gk_wait_frames(n)`, `gk_pause`, `gk_getpid` (docs/GECKOS-SDK.md); `examples/frames.c`.
   - **Xoboing:** waits for the next frame with `gk_wait_frames(1)`; `-p` keeps the old polling of `XR_SCANLINE`. On the i9: 59.3 frames/s, 0 % ping loss and a telnet session that works while it runs; with `-p` 40 % of the pings are lost.
   - **Kernel bug found on the way:** the signals swapped X and Y of a thread that an interrupt had preempted, and xoboing wrote into the kernel (docs/GECKOS-MEMORY.md; fixed in the port's `kernel/tasks.a65`, upstream PR fachat/GeckOS-V2#123). Found with the new write trap (`cpu_ctrl_wprot`) and the bus trace's physical address trigger.
+  - **What the other tasks gain (i9, ged run over telnet, 3 runs each, the same with xoboing on the serial console or on a second telnet session):**
+
+    | xoboing | ged start | key echo in ged, median / max |
+    |---|---|---|
+    | not running | 2.4 s | 140 / 220 ms |
+    | frame signals (default) | 2.4-2.5 s | 137 / 226 ms |
+    | `-p` (polling) | 27.8 s | 420 / 1441 ms |
+
+    With the frame signals xoboing costs the other tasks practically nothing; polling makes ged start 11 times slower. Most of the 140 ms echo is the network (ping 52 ms on this link).
+  - **xoboing from telnet** ended at once: the telnet client sends Enter as CR LF (or CR NUL), and the second byte reached xoboing's key check after the shell had started it. NUL and LF no longer count as keys.
   - Bitstream `build/i9wp_s8` (IRQ + trap, timing met) tested from FPGA RAM; not in the flash yet.
 - **Next:** keyboard events in the
   simulation; mouse on port 2; Versa; BIOS console; US layout option. The bitstream is not in the SPI flash yet (its bitstream area is block protected:
