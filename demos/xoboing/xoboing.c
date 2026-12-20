@@ -235,7 +235,7 @@ __attribute__((interrupt_norecurse)) void isr(void)
 
 #else
 /*
- * GeckOS program (Makefile target `gk`, tools/gkcc.py): `xoboing [frames] [-c] [-n] [-p]`
+ * GeckOS program (Makefile target `gk`, tools/gkcc.py): `xoboing [frames] [-c] [-n] [-p] [-b]`
  *   runs until a key is pressed on its standard input (or for `frames` steps of two frames); claims Xosera from the console
  *   through the device a:display (os/arch/litex/devices/disp_xosera.a65), saves the console's text pages (VRAM $0000-$3FFF,
  *   screen n at $n000, 80x30 words) before and puts them back afterwards, then tells the console so ("K").
@@ -243,6 +243,9 @@ __attribute__((interrupt_norecurse)) void isr(void)
  *   -n  does not save the text pages (the console clears its screens when the claim ends)
  *   -p  waits for the frames by polling XR_SCANLINE (the CPU stays busy) instead of sleeping on the display's frame signals
  *       (gk_wait_frames; the polling is also the fallback when a:display has no frame signals: gateware without XOSERA_IRQ)
+ *   -b  background (`xoboing -b &`): never reads its standard input. lsh gives a background program the shell's own input, so
+ *       without -b xoboing takes keys typed for the shell or the foreground program (ged) and ends on the first one. Ends with
+ *       `kill <pid>` (lib6502 closes a:display) or after `frames` steps. (`<a:nuldev` does not help: the null device cannot be read.)
  * ^C ends it too (lib6502 closes a:display, the console takes Xosera back and clears its screens).
  */
 #define TEXT_PAGES 4
@@ -312,7 +315,7 @@ static uint16_t parse_num(const char *t)
 int main(int argc, char **argv)
 {
     uint16_t frames = 0;
-    uint8_t sums = 0, save = 1, poll = 0;
+    uint8_t sums = 0, save = 1, poll = 0, bg = 0;
     int fd, i;
 
     for (i = 1; i < argc; i++) {
@@ -322,6 +325,8 @@ int main(int argc, char **argv)
             save = 0;
         else if (argv[i][0] == '-' && argv[i][1] == 'p')
             poll = 1;
+        else if (argv[i][0] == '-' && argv[i][1] == 'b')
+            bg = 1;
         else
             frames = parse_num(argv[i]);
     }
@@ -338,6 +343,8 @@ int main(int argc, char **argv)
         step();
         if (frames && !--frames)
             break;
+        if (bg)
+            continue;
         int key = gk_getc_nb(GK_STDIN);
         /* NUL and LF are not keys: a telnet client sends Enter as CR NUL or CR LF, and the second byte of the command line's
          * Enter arrives after the shell started us (from telnet xoboing ended at once) */

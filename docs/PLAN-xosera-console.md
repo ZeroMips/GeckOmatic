@@ -154,6 +154,14 @@ D+/D- lines, MuseLab-style, `U1N/U1P` and `U2N/U2P`). The serial console stays a
 
     With the frame signals xoboing costs the other tasks practically nothing; polling makes ged start 11 times slower. Most of the 140 ms echo is the network (ping 52 ms on this link).
   - **xoboing from telnet** ended at once: the telnet client sends Enter as CR LF (or CR NUL), and the second byte reached xoboing's key check after the shell had started it. NUL and LF no longer count as keys.
+  - **xoboing in the background** (`xoboing &` from telnet) ended as soon as one typed in the foreground program: lsh gives a background
+    job a copy of the shell's own standard input (`dostdin`, no job control), so xoboing, the shell and ged all read the same stream, and
+    the first byte xoboing got (lost to ged) was its quit key. `<a:nuldev` does not help (the null device cannot be opened for reading).
+    Fix: **`xoboing -b &`** never reads its standard input. Stop it with **`kill -BRK <pid>`** (lib6502's `Term` closes `a:display`, as
+    with ^C). Plain `kill <pid>` is the kernel `KILL`: lib6502 closes nothing, the display stays claimed (`frames` gets -36, the console
+    holds back all output) until the kernel restarts. `sysapps/kill.1.adoc` says `-SIG_BRK`, but `kill` only accepts `-BRK`, `-KILL`,
+    `-9`, `-USR1`, `-USR2`, `-CONT`, `-SUSPEND` (upstream documentation bug). On the i9: ged in the foreground got every key while
+    `xoboing -b` ran, `kill -BRK` ended it, `frames 10` claimed the display afterwards.
   - **In the i9 flash (2026-12-20):** bitstream `build/i9wp_s8` (IRQ + trap, timing met) and `build/flash_data_i9wp.bin` (BIOS `boot_i9mp4`,
     `make -C os OUT=../build/os_i9wp CSR_CSV=../build/i9wp_s8/csr.csv LX_NATIVE=1 LX_ETH_IP=192,168,109,64 LX_ETH_GW=192,168,109,1
     EXTRA_DISK_FILES="xoboing ged frames"`, written with `load6502.py --no-release` of `boot_i9fb` + `fwflash.py`, host verify OK). The
