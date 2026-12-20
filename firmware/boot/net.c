@@ -201,17 +201,24 @@ static int is_b50612d(uint8_t phy) { return mdio_read(phy, 2) == 0x0362 && (mdio
  * USB RTL8153 on a direct cable: 60-100 % ping loss as slave, the link partner reporting "remote receiver not OK"; 0 % as master, every time;
  * docs/COLORLIGHT-I9.md). Declaring it a multiport device (register 9 bit 10) makes it win the master/slave resolution against a single-port
  * device (a PC) and still negotiate normally with a switch. Set on both PHY addresses (MDC/MDIO are shared); autonegotiation is restarted
- * only when the bit was not set yet, so a warm reboot keeps the link. */
-void net_phy_setup(void)
+ * only when the bit was not set yet, so a warm reboot keeps the link. After power-up (or an ethphy_crg_reset pulse) the PHY does not answer
+ * on MDIO for a while and kept its default (multiport off) when this ran without waiting: wait up to 500 ms for PHY 0 to answer. */
+__attribute__((always_inline)) inline void net_phy_setup(void)
 {
+	uint8_t wait = 100;                                    /* 100 x 5 ms for PHY 0; PHY 1 shares its reset */
 	for (uint8_t phy = 0; phy < 2; phy++) {
-		if (!is_b50612d(phy))
-			continue;
+		while (!is_b50612d(phy)) {
+			if (phy || !--wait)
+				goto next;
+			for (uint8_t j = 0; j < 250; j++)
+				delay_us(20);                          /* 20 as in spi.c: a second constant would link a 32-bit multiply */
+		}
 		uint16_t g = mdio_read(phy, 9);
-		if (g & 0x0400)
-			continue;
-		mdio_write(phy, 9, g | 0x0400);
-		mdio_write(phy, 0, mdio_read(phy, 0) | 0x1200);   /* autonegotiation on and restart */
+		if (!(g & 0x0400)) {
+			mdio_write(phy, 9, g | 0x0400);
+			mdio_write(phy, 0, mdio_read(phy, 0) | 0x1200);   /* autonegotiation on and restart */
+		}
+	next:;
 	}
 }
 

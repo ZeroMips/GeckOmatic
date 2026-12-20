@@ -53,7 +53,6 @@ static void info(const char *key, uint8_t tabs)
 int main(void)
 {
 	puts_(splash);
-	net_phy_setup();                                   /* early: the autonegotiation it may restart runs while the BIOS boots */
 	puts_(" BIOS built on " BUILD_DATE "\n");
 	puts_("\n");
 	puts_(" LiteX git sha1: " LITEX_GIT_SHA "\n");
@@ -98,6 +97,7 @@ int main(void)
 
 	section("Boot");
 	timer_begin();
+	net_phy_setup();                                   /* after timer_begin (sdram_init stops the timer): waits for the PHY after power-up */
 	int have = flash_has_boot_table(), skip = 0;
 	if (have) {
 		puts_("Booting from flash in 2 s, press a key for the prompt...\n");

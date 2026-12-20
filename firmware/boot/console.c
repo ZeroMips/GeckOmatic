@@ -7,22 +7,37 @@
 
 #define SECTION_WIDTH 42          /* BIOS_SECTION_WIDTH of the LiteX BIOS (bios/helpers.c) */
 
-void putc_(char c)
+/* Nobody may read the crossover UART (the board boots by itself after power-up): when its FIFO stays full, drop the character instead
+ * of hanging before the boot, and drop the following ones at once while it is still full; a host that drains it gets the output again. */
+static uint8_t tx_lost;
+
+__attribute__((noinline)) void putc_(char c)
 {
 	if (c == '\n')
 		putc_('\r');
-	while (csr_read8(UART_TXFULL))
-		;
+	uint8_t rounds = 50;                                  /* the first stall waits about 5 s: time to attach after power-on (tools/bootlog.sh) */
+	for (uint16_t n = 1; csr_read8(UART_TXFULL); n++)
+		if (tx_lost || (!n && !--rounds)) {
+			tx_lost = 1;
+			return;
+		}
+	tx_lost = 0;
 	csr_write8(UART_RXTX, (uint8_t)c);
 }
 
-void puts_(const char *s)
+void tx_flush(void)
+{
+	for (uint16_t n = 1; !tx_lost && n && !csr_read8(UART_TXEMPTY); n++)
+		;
+}
+
+__attribute__((noinline)) void puts_(const char *s)
 {
 	while (*s)
 		putc_(*s++);
 }
 
-void put_hex(uint32_t v, uint8_t digits)
+__attribute__((noinline)) void put_hex(uint32_t v, uint8_t digits)
 {
 	while (digits--)
 		putc_("0123456789abcdef"[(v >> (4 * digits)) & 15]);

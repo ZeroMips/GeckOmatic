@@ -192,7 +192,7 @@ preamble errors. Forcing slave reproduced the loss, forcing master removed it. N
 off and the FPGA delays were not the cause; the earlier guess "RGMII input timing" was wrong) and not GeckOS. Why the PHY's slave mode
 fails on this board is not known (the FPGA transmits on the PHY's receive clock, as LiteEth's ECP5 RGMII does).
 
-Fix: the boot firmware (`net_phy_setup()` in `firmware/boot/net.c`, called first in `main`) sets register 9 bit 10 ("multiport
+Fix: the boot firmware (`net_phy_setup()` in `firmware/boot/net.c`, called in `main` at the start of the boot section) sets register 9 bit 10 ("multiport
 device") on the B50612D over MDIO and restarts the autonegotiation. A multiport device wins the master/slave resolution against a
 single-port device (a PC) and still negotiates normally with a switch or a forced partner; forcing master (bits 12/11) would fail
 against a partner that is forced to master too. The BIOS runs after every reset; the restart happens only when the bit is not set
@@ -200,6 +200,23 @@ yet, so a warm reboot keeps the link (power cycle: about 3 s of autonegotiation 
 the PHY's link bit (BMSR), because the speed detector reports 1000 Mbit/s for an unlinked B50612D. Checked on the i9 from the flash:
 every boot master, 0 % loss over 30 pings and a telnet session, also when the link had come up as slave before the BIOS ran.
 `tools/mdio.py --max-speed 100` is no longer needed.
+
+Power-up (2026-12-20, fixed): after a power cycle the bit was not set. Called first in `main`, `net_phy_setup()` ran while the PHY
+was still in reset (MDIO reads `ffff`), found no B50612D and did nothing; the warm reboots of the first check did not show it. It now
+runs after the memory test (`timer_begin` first: `sdram_init` stops the timer) and waits up to 100 x 5 ms for PHY 0 to answer.
+Test without a power cycle: hold `ethphy_crg_reset` (it drives the PHY's reset pin), reset the 6502 and release the PHY reset when
+the console shows the boot section; the old BIOS left register 9 at `0200`, the new one sets `0600` (from the flash: master, 0 % loss,
+telnet). Code size: a second constant for `delay_us` links a 32-bit multiply (103 bytes) and an out-of-line `net_phy_setup` costs
+140 bytes, so it loops on `delay_us(20)` (as `spi.c`) and is `always_inline`.
+
+The power cycle showed a second, older fault: the board did not boot by itself at all when nobody read the crossover UART. The BIOS
+waited forever on `UART_TXFULL` (during the memory test) and on `UART_TXEMPTY` before it jumped to GeckOS, and in GeckOS `init`
+blocked on its boot messages to the serial console (the serial driver does not block, but the stream filled), before it started the
+`lsh` on video1 (the splash stayed) and slipd. Now the BIOS waits about 5 s for the first character to be taken, then drops its output
+while the FIFO stays full (`putc_`, `tx_flush` in `firmware/boot/console.c`), and the serial driver (`ser_litex.a65`) drops what its
+stream holds after 250 ticks (5 s) with the FIFO full; a host that drains the FIFO gets the output again. Checked from the flash with no
+console reader: network after 18 s, master, 0 % loss; a console attached later works. `tools/bootlog.sh` attaches the console from
+power-on (it waits for the serial port, starts its own litex_server on port 1235 and runs gkterm), for a recording of the whole boot.
 
 ### slipd blocked while a program owns the display (2026-12-17, fixed)
 Telnet stopped while xoboing ran. slipd's output (a log line per TCP segment) went to video4. While a program owns Xosera

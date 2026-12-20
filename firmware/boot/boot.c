@@ -64,8 +64,7 @@ static int run_table(uint32_t ram_base)
 		return 0;
 	}
 	puts_("Booting...\n");
-	while (!csr_read8(UART_TXEMPTY))                    /* let the last characters out */
-		;
+	tx_flush();                                         /* let the last characters out */
 	mem_restore();
 	__asm__ volatile("jmp (0xfffc)");
 	for (;;)

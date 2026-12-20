@@ -39,11 +39,13 @@
  * Reception is interrupt driven; a byte the input stream cannot take yet stays in the receive FIFO (flow control towards the host, which waits for UART_RXEMPTY). Transmission is started from the timer tick (DC_TIMER) by enabling the tx event;
  * the tx interrupt fills the FIFO from the stream and disables the event again when the stream is empty, so there is
  * no interrupt storm while the line is idle. The baud rate is fixed by the gateware (no DC_SPD), no handshake.
+ * When the transmit FIFO stays full for TXSTALL ticks (nobody reads the crossover UART), the timer tick drops the output.
  * Output: a LF that does not follow a CR is sent as CR LF (text files have bare LFs; the Xosera console does the same), so the
  * device is a console, not a binary line (SLIP over it would need this switched off).
  */
 
 #define	Anzdev	1
+#define	TXSTALL	250			/* 5 s at the 50 Hz tick (LX_TICK_HZ), as the BIOS waits (firmware/boot/console.c) */
           .(
 	  .word devend2
 	  jmp prg1
@@ -62,6 +64,7 @@ outstr    .dsb Anzdev
 evmask    .byt 0
 txlast    .byt 0			; the last byte sent
 txlf      .byt 0			; <> 0, a LF is still to be sent after the CR put in front of it
+txstall   .byt 0			; timer ticks with the transmit FIFO full while sending (up to TXSTALL)
 	.text
 
 prg1      ldx #0
@@ -106,7 +109,23 @@ devtimer  lda evmask
 	  lda status
 	  and #DC_SW_TX
 	  beq tmr1
-	  lda evmask
+	  lda UART_TXFULL		; nobody reads the crossover UART (the board booted by itself): after TXSTALL ticks with
+	  bne tfull			; the FIFO full, drop what the stream holds, so that a writer (init's boot messages) does
+	  sta txstall			; not wait forever. A host that drains the FIFO gets the output again.
+	  beq tsend
+tfull	  lda txstall
+	  cmp #TXSTALL
+	  bcs tdrop
+	  inc txstall
+	  bne tsend
+tdrop	  ldx instr
+	  jsr GETC
+	  bcc tdrop
+	  cmp #E_EOF
+	  bne tsend
+	  jsr txoff			; the other side has closed
+	  jmp tmr1
+tsend	  lda evmask
 	  ora #UART_EV_TX
 	  sta evmask
 tmr1	  jsr setev

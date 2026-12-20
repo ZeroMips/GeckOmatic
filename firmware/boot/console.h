@@ -11,6 +11,7 @@
 
 void putc_(char c);                 /* '\n' is sent as CR LF */
 void puts_(const char *s);
+void tx_flush(void);                 /* wait until the output is out (not when nobody reads it) */
 void put_hex(uint32_t v, uint8_t digits);
 void put_dec(uint32_t v);
 void put_size(uint32_t bytes);      /* 64KiB, 16MiB, ... like litex_print_size() */
