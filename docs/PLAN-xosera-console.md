@@ -154,7 +154,14 @@ D+/D- lines, MuseLab-style, `U1N/U1P` and `U2N/U2P`). The serial console stays a
 
     With the frame signals xoboing costs the other tasks practically nothing; polling makes ged start 11 times slower. Most of the 140 ms echo is the network (ping 52 ms on this link).
   - **xoboing from telnet** ended at once: the telnet client sends Enter as CR LF (or CR NUL), and the second byte reached xoboing's key check after the shell had started it. NUL and LF no longer count as keys.
-  - Bitstream `build/i9wp_s8` (IRQ + trap, timing met) tested from FPGA RAM; not in the flash yet.
+  - **In the i9 flash (2026-12-20):** bitstream `build/i9wp_s8` (IRQ + trap, timing met) and `build/flash_data_i9wp.bin` (BIOS `boot_i9mp4`,
+    `make -C os OUT=../build/os_i9wp CSR_CSV=../build/i9wp_s8/csr.csv LX_NATIVE=1 LX_ETH_IP=192,168,109,64 LX_ETH_GW=192,168,109,1
+    EXTRA_DISK_FILES="xoboing ged frames"`, written with `load6502.py --no-release` of `boot_i9fb` + `fwflash.py`, host verify OK). The
+    bitstream: `openFPGALoader -f --unprotect-flash` failed ("disable protection failed", status register `0x20`: TB set, nothing
+    protected), so `tools/spiflash.py unprotect` (new) first, then `openFPGALoader -c cmsisdap -f --verify <bit>`, then `spiflash.py protect`
+    (`0x34`). Pitfall: a `spiflash.py` command whose connection breaks (the probe's serial port re-enumerates after the FPGA reloads) can
+    leave `spiflash_master_cs` at 1; the BIOS then hangs on its flash reads and every later master command breaks the connection: write
+    `spiflash_master_cs` 0. GeckOS boots from the flash, xoboing and frames work over telnet.
 - **Next:** keyboard events in the
   simulation; mouse on port 2; Versa; BIOS console; US layout option. The bitstream is not in the SPI flash yet (its bitstream area is block protected:
   `openFPGALoader -f --unprotect-flash`, then `tools/spiflash.py protect` again).

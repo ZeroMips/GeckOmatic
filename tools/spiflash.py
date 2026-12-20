@@ -146,6 +146,7 @@ def main():
     sub.add_parser("id")
     sub.add_parser("status")
     sub.add_parser("protect", help="block protect: only the lower 2 MB (bitstream area) protected, data area writable (needed once on a new i9: it comes with everything protected)")
+    sub.add_parser("unprotect", help="clear the block protect bits, so that openFPGALoader -f can write the bitstream (its --unprotect-flash failed on the i9 2026-12-20); run protect afterwards")
     p = sub.add_parser("read"); p.add_argument("offset", type=lambda x: int(x, 0)); p.add_argument("length", type=lambda x: int(x, 0)); p.add_argument("-o", "--output")
     p = sub.add_parser("verify"); p.add_argument("file"); p.add_argument("--offset", type=lambda x: int(x, 0), default=0)
     p = sub.add_parser("erase"); p.add_argument("offset", type=lambda x: int(x, 0)); p.add_argument("length", type=lambda x: int(x, 0)); p.add_argument("--bitstream-area", action="store_true")
@@ -182,6 +183,11 @@ def main():
         elif args.cmd == "protect":
             st = f.set_protection(SR_PROTECT_LOWER)
             print("status register %#04x: lower 2 MB protected, %#x and up writable" % (st, 0x200000))
+        elif args.cmd == "unprotect":
+            st = f.set_protection(0)
+            print("status register %#04x: %s" % (st, "nothing protected" if not st & SR_PROTECT_MASK else "STILL PROTECTED"))
+            if st & SR_PROTECT_MASK:
+                return 1
         elif args.cmd == "erase":
             check_range(args.offset, args.length, args.bitstream_area)
             if args.offset % SECTOR or args.length % SECTOR:
